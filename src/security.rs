@@ -87,6 +87,43 @@ pub fn compile_time_pinned_pubkey() -> Option<&'static str> {
     option_env!("ASTRAL_PINNED_PUBKEY_HEX").filter(|s| !s.trim().is_empty())
 }
 
+#[derive(serde::Deserialize, Debug, Clone)]
+pub struct EmbeddedConfig {
+    pub backend_url: Option<String>,
+    pub pinned_pubkey: Option<String>,
+}
+
+/// Reads an optional `ASTRCFG1` JSON overlay stamped onto the tail of `astral-loader.exe`
+/// by the backend at download time so no backend URL or key needs to be hardcoded.
+pub fn read_embedded_config() -> Option<EmbeddedConfig> {
+    use std::io::{Read, Seek, SeekFrom};
+    const MAGIC: &[u8; 8] = b"ASTRCFG1";
+
+    let exe_path = std::env::current_exe().ok()?;
+    let mut f = std::fs::File::open(exe_path).ok()?;
+    let file_len = f.metadata().ok()?.len();
+    if file_len < 16 {
+        return None;
+    }
+
+    f.seek(SeekFrom::End(-12)).ok()?;
+    let mut trailer = [0u8; 12];
+    f.read_exact(&mut trailer).ok()?;
+    if &trailer[4..12] != MAGIC {
+        return None;
+    }
+
+    let json_len = u32::from_le_bytes([trailer[0], trailer[1], trailer[2], trailer[3]]) as u64;
+    if json_len == 0 || json_len > 8192 || file_len < 12 + json_len {
+        return None;
+    }
+
+    f.seek(SeekFrom::End(-(12 + json_len as i64))).ok()?;
+    let mut buf = vec![0u8; json_len as usize];
+    f.read_exact(&mut buf).ok()?;
+    serde_json::from_slice::<EmbeddedConfig>(&buf).ok()
+}
+
 #[cfg(windows)]
 fn check_nt_debug() -> u64 {
     type NtQueryInformationProcessFn = unsafe extern "system" fn(
