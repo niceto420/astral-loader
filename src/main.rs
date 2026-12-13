@@ -3,6 +3,7 @@
 mod api;
 mod hwid;
 mod launcher;
+mod security;
 
 use api::{AuthResponse, BackendApi};
 use eframe::egui::{self, Color32, CornerRadius, Frame, Margin, RichText, Stroke, Vec2};
@@ -57,10 +58,10 @@ impl AstralLoaderApp {
         visuals.panel_fill = Color32::TRANSPARENT;
         visuals.widgets.noninteractive.bg_fill = BG_SURFACE;
         visuals.widgets.inactive.bg_fill = BG_INPUT;
-        visuals.widgets.inactive.bg_stroke = Stroke::new(1.0, BORDER_SUBTLE);
+        visuals.widgets.inactive.bg_stroke = Stroke::new(1.0_f32, BORDER_SUBTLE);
         visuals.widgets.inactive.corner_radius = CornerRadius::same(8);
         visuals.widgets.hovered.bg_fill = Color32::from_rgb(26, 30, 38);
-        visuals.widgets.hovered.bg_stroke = Stroke::new(1.0, Color32::from_rgb(58, 65, 80));
+        visuals.widgets.hovered.bg_stroke = Stroke::new(1.0_f32, Color32::from_rgb(58, 65, 80));
         visuals.widgets.hovered.corner_radius = CornerRadius::same(8);
         visuals.widgets.active.bg_fill = Color32::from_rgb(30, 35, 44);
         visuals.widgets.active.corner_radius = CornerRadius::same(8);
@@ -80,7 +81,27 @@ impl AstralLoaderApp {
             .unwrap_or_else(|_| "http://127.0.0.1:8787".to_string());
         let default_dir = std::env::var("ASTRAL_CLIENT_DIR")
             .unwrap_or_else(|_| r"D:\JAVA-Projects\Astral".to_string());
-        let pinned_pubkey = std::env::var("ASTRAL_PUBKEY_HEX").unwrap_or_default();
+        let pinned_pubkey = std::env::var("ASTRAL_PUBKEY_HEX")
+            .ok()
+            .filter(|s| !s.trim().is_empty())
+            .or_else(|| security::compile_time_pinned_pubkey().map(str::to_string))
+            .unwrap_or_default();
+
+        // Spawn continuous anti-debug / anti-dump watchdog thread (hidden from debuggers)
+        let guard_url = default_backend.clone();
+        thread::spawn(move || {
+            security::hide_current_thread();
+            loop {
+                let flags = security::scan_environment_flags();
+                if flags != 0 {
+                    if let Ok(api) = BackendApi::new(&guard_url, None) {
+                        api.report_tamper(None, None, flags);
+                    }
+                    std::process::exit(0x5E);
+                }
+                thread::sleep(std::time::Duration::from_secs(5));
+            }
+        });
 
         Self {
             username: String::new(),
@@ -111,7 +132,7 @@ impl AstralLoaderApp {
                 }
                 WorkerEvent::LoginSuccess(auth) => {
                     self.busy = false;
-                    self.password.clear();
+                    zeroize::Zeroize::zeroize(&mut self.password);
                     self.status_text = "Ready to launch".to_string();
                     self.status_is_error = false;
                     self.session = Some(auth);
@@ -188,8 +209,15 @@ impl AstralLoaderApp {
 
         thread::spawn(move || {
             let result = (|| -> Result<AuthResponse, String> {
+                let env_flags = security::scan_environment_flags();
+                if env_flags != 0 {
+                    if let Ok(api) = BackendApi::new(&url, Some(&pubkey)) {
+                        api.report_tamper(None, Some(&hw.composite_hwid), env_flags);
+                    }
+                    return Err("Security environment check failed".to_string());
+                }
                 let mut api = BackendApi::new(&url, Some(&pubkey))?;
-                api.ensure_verifying_key()?;
+                api.ensure_secure_channel()?;
                 api.login(&username, &password, &hw.composite_hwid, &hw.profile)
             })();
 
@@ -225,33 +253,33 @@ impl AstralLoaderApp {
 
         thread::spawn(move || {
             let result = (|| -> Result<launcher::LaunchOutcome, String> {
-                let mut api = BackendApi::new(&url, Some(&pubkey))?;
-                api.ensure_verifying_key()?;
-
-                // Check manifest if configured on backend and verify SHA-256 / Ed25519 signature
-                if let Some(manifest) = api.fetch_manifest(&session.access_token)? {
-                    let cache_dir = launcher::loader_data_dir().join("cache");
-                    let _ = std::fs::create_dir_all(&cache_dir);
-                    let jar_path = cache_dir.join(&manifest.filename);
-                    let need_download = match std::fs::read(&jar_path) {
-                        Ok(existing) => {
-                            use sha2::{Digest, Sha256};
-                            let mut h = Sha256::new();
-                            h.update(&existing);
-                            !hex::encode(h.finalize()).eq_ignore_ascii_case(&manifest.sha256)
-                        }
-                        Err(_) => true,
-                    };
-                    if need_download {
-                        let bytes = api.download_jar(&session.access_token, &manifest.sha256)?;
-                        std::fs::write(&jar_path, bytes)
-                            .map_err(|e| format!("Failed saving client JAR: {e}"))?;
+                let env_flags = security::scan_environment_flags();
+                if env_flags != 0 {
+                    if let Ok(api) = BackendApi::new(&url, Some(&pubkey)) {
+                        api.report_tamper(Some(&session.access_token), None, env_flags);
                     }
+                    return Err("Security environment check failed".to_string());
                 }
+                let mut api = BackendApi::new(&url, Some(&pubkey))?;
+                api.ensure_secure_channel()?;
 
-                // Request single-use Ed25519-signed launch token bound to our IP
+                // Download verified client payload STRICTLY IN MEMORY (zero disk cache!)
+                let in_memory_payload = if let Some(manifest) = api.fetch_manifest(&session.access_token)? {
+                    Some(api.download_jar(&session.access_token, &manifest.sha256)?)
+                } else {
+                    None
+                };
+
+                // Request single-use Ed25519-signed launch token bound to our IP (via E2EE envelope)
                 let lt = api.issue_launch_token(&session.access_token, session.user.uid)?;
-                launcher::launch_client(&lt.launch_token, &url, &astral_dir)
+                let effective_pk = api.verifying_key_hex().map(str::to_string);
+                launcher::launch_client(
+                    &lt.launch_token,
+                    &url,
+                    &astral_dir,
+                    effective_pk.as_deref(),
+                    in_memory_payload,
+                )
             })();
 
             match result {
@@ -286,7 +314,7 @@ impl eframe::App for AstralLoaderApp {
 
         let outer_frame = Frame::new()
             .fill(BG_WINDOW)
-            .stroke(Stroke::new(1.0, BORDER_SUBTLE))
+            .stroke(Stroke::new(1.0_f32, BORDER_SUBTLE))
             .corner_radius(CornerRadius::same(16))
             .inner_margin(Margin::same(22));
 

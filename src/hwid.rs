@@ -1,12 +1,14 @@
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::process::Command;
 
 #[cfg(windows)]
-use std::os::windows::process::CommandExt;
-
+use windows_sys::Win32::Storage::FileSystem::GetVolumeInformationW;
 #[cfg(windows)]
-const CREATE_NO_WINDOW: u32 = 0x08000000;
+use windows_sys::Win32::System::Registry::{
+    RegCloseKey, RegOpenKeyExW, RegQueryValueExW, HKEY, HKEY_LOCAL_MACHINE, KEY_READ, KEY_WOW64_64KEY,
+};
+#[cfg(windows)]
+use windows_sys::Win32::System::SystemInformation::GetSystemFirmwareTable;
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct HardwareProfile {
@@ -24,14 +26,8 @@ pub struct HardwareSnapshot {
     pub profile: HardwareProfile,
 }
 
-fn clean_value(raw: String) -> Option<String> {
-    let trimmed = raw
-        .lines()
-        .map(str::trim)
-        .find(|l| !l.is_empty())
-        .unwrap_or("")
-        .trim()
-        .to_string();
+fn clean_opt(raw: Option<String>) -> Option<String> {
+    let trimmed = raw?.trim().to_string();
     let lower = trimmed.to_ascii_lowercase();
     if trimmed.is_empty()
         || lower == "none"
@@ -46,49 +42,156 @@ fn clean_value(raw: String) -> Option<String> {
 }
 
 #[cfg(windows)]
-fn run_ps(script: &str) -> Option<String> {
-    let output = Command::new("powershell")
-        .args(["-NoProfile", "-NonInteractive", "-Command", script])
-        .creation_flags(CREATE_NO_WINDOW)
-        .output()
-        .ok()?;
-    if !output.status.success() {
-        return None;
+fn reg_read_string(subkey: &str, value_name: &str) -> Option<String> {
+    let subkey_w: Vec<u16> = subkey.encode_utf16().chain(Some(0)).collect();
+    let val_w: Vec<u16> = value_name.encode_utf16().chain(Some(0)).collect();
+    unsafe {
+        let mut hkey: HKEY = std::ptr::null_mut();
+        if RegOpenKeyExW(
+            HKEY_LOCAL_MACHINE,
+            subkey_w.as_ptr(),
+            0,
+            KEY_READ | KEY_WOW64_64KEY,
+            &mut hkey,
+        ) != 0
+        {
+            return None;
+        }
+        let mut buf = [0u16; 256];
+        let mut buf_bytes = (buf.len() * 2) as u32;
+        let mut reg_type: u32 = 0;
+        let rc = RegQueryValueExW(
+            hkey,
+            val_w.as_ptr(),
+            std::ptr::null_mut(),
+            &mut reg_type,
+            buf.as_mut_ptr() as *mut u8,
+            &mut buf_bytes,
+        );
+        RegCloseKey(hkey);
+        if rc == 0 && buf_bytes >= 2 {
+            let wlen = (buf_bytes as usize / 2).min(buf.len());
+            let end = buf[..wlen].iter().position(|&c| c == 0).unwrap_or(wlen);
+            clean_opt(Some(String::from_utf16_lossy(&buf[..end])))
+        } else {
+            None
+        }
     }
-    clean_value(String::from_utf8_lossy(&output.stdout).to_string())
 }
 
 #[cfg(not(windows))]
-fn run_ps(_script: &str) -> Option<String> {
+fn reg_read_string(_subkey: &str, _value_name: &str) -> Option<String> {
+    None
+}
+
+#[cfg(target_arch = "x86_64")]
+fn cpuid_fingerprint() -> Option<String> {
+    let r0 = core::arch::x86_64::__cpuid(0);
+    let r1 = core::arch::x86_64::__cpuid(1);
+    Some(format!(
+        "{:08x}-{:08x}-{:08x}-{:08x}",
+        r0.ebx, r0.edx, r0.ecx, r1.eax
+    ))
+}
+
+#[cfg(not(target_arch = "x86_64"))]
+fn cpuid_fingerprint() -> Option<String> {
+    None
+}
+
+#[cfg(windows)]
+fn volume_serial_hex() -> Option<String> {
+    let root: Vec<u16> = "C:\\".encode_utf16().chain(Some(0)).collect();
+    let mut serial: u32 = 0;
+    let ok = unsafe {
+        GetVolumeInformationW(
+            root.as_ptr(),
+            std::ptr::null_mut(),
+            0,
+            &mut serial,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            0,
+        )
+    };
+    if ok != 0 && serial != 0 {
+        Some(format!("VOL-{serial:08X}"))
+    } else {
+        None
+    }
+}
+
+#[cfg(not(windows))]
+fn volume_serial_hex() -> Option<String> {
+    None
+}
+
+#[cfg(windows)]
+fn smbios_digest() -> Option<String> {
+    const RSMB: u32 = 0x5253_4D42;
+    unsafe {
+        let needed = GetSystemFirmwareTable(RSMB, 0, std::ptr::null_mut(), 0);
+        if needed == 0 || needed > 2 * 1024 * 1024 {
+            return None;
+        }
+        let mut buf = vec![0u8; needed as usize];
+        let got = GetSystemFirmwareTable(RSMB, 0, buf.as_mut_ptr(), needed);
+        if got == 0 {
+            return None;
+        }
+        let mut h = Sha256::new();
+        h.update(&buf[..got as usize]);
+        Some(hex::encode(h.finalize())[..24].to_string())
+    }
+}
+
+#[cfg(not(windows))]
+fn smbios_digest() -> Option<String> {
     None
 }
 
 pub fn collect_hardware() -> HardwareSnapshot {
-    let cpu_id = run_ps(
-        "(Get-CimInstance Win32_Processor | Select-Object -First 1 -ExpandProperty ProcessorId)",
-    )
-    .or_else(|| {
-        run_ps("(Get-CimInstance Win32_Processor | Select-Object -First 1 -ExpandProperty Name)")
-    });
+    let cpu_name = reg_read_string(
+        &crate::obf_str!("HARDWARE\\DESCRIPTION\\System\\CentralProcessor\\0", 0x31),
+        &crate::obf_str!("ProcessorNameString", 0x42),
+    );
+    let cpu_id = match (cpuid_fingerprint(), cpu_name) {
+        (Some(sig), Some(name)) => Some(format!("{sig}|{name}")),
+        (Some(sig), None) => Some(sig),
+        (None, Some(name)) => Some(name),
+        (None, None) => None,
+    };
 
-    let motherboard_serial = run_ps(
-        "(Get-CimInstance Win32_BaseBoard | Select-Object -First 1 -ExpandProperty SerialNumber)",
+    let board_product = reg_read_string(
+        &crate::obf_str!("HARDWARE\\DESCRIPTION\\System\\BIOS", 0x55),
+        &crate::obf_str!("BaseBoardProduct", 0x24),
+    );
+    let motherboard_serial = match (board_product, smbios_digest()) {
+        (Some(prod), Some(sm)) => Some(format!("{prod}:{sm}")),
+        (Some(prod), None) => Some(prod),
+        (None, Some(sm)) => Some(sm),
+        (None, None) => None,
+    };
+
+    let disk_serial = volume_serial_hex();
+
+    let machine_guid = reg_read_string(
+        &crate::obf_str!("SOFTWARE\\Microsoft\\Cryptography", 0x62),
+        &crate::obf_str!("MachineGuid", 0x19),
     );
 
-    let disk_serial = run_ps(
-        "(Get-CimInstance Win32_DiskDrive | Where-Object { $_.MediaType -notmatch 'Removable' } | Select-Object -First 1 -ExpandProperty SerialNumber)",
+    let gpu_name = reg_read_string(
+        &crate::obf_str!(
+            "SYSTEM\\CurrentControlSet\\Control\\Class\\{4d36e968-e325-11ce-bfc1-08002be10318}\\0000",
+            0x2D
+        ),
+        &crate::obf_str!("DriverDesc", 0x4E),
     );
 
-    let machine_guid = run_ps(
-        "(Get-ItemProperty -Path 'HKLM:\\SOFTWARE\\Microsoft\\Cryptography' -Name MachineGuid -ErrorAction SilentlyContinue).MachineGuid",
-    );
-
-    let gpu_name = run_ps(
-        "(Get-CimInstance Win32_VideoController | Select-Object -First 1 -ExpandProperty Name)",
-    );
-
-    let os_info = run_ps(
-        "(Get-CimInstance Win32_OperatingSystem | Select-Object -First 1 -ExpandProperty Caption)",
+    let os_info = reg_read_string(
+        &crate::obf_str!("SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion", 0x73),
+        &crate::obf_str!("ProductName", 0x15),
     )
     .or_else(|| Some(std::env::consts::OS.to_string()));
 
@@ -102,7 +205,8 @@ pub fn collect_hardware() -> HardwareSnapshot {
     };
 
     let canonical = format!(
-        "astral-hw-v1|{}|{}|{}|{}|{}",
+        "{}|{}|{}|{}|{}|{}",
+        crate::obf_str!("astral-hw-v2", 0x47),
         profile.cpu_id.as_deref().unwrap_or(""),
         profile.motherboard_serial.as_deref().unwrap_or(""),
         profile.disk_serial.as_deref().unwrap_or(""),
