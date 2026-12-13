@@ -77,13 +77,33 @@ impl AstralLoaderApp {
             ctx_clone.request_repaint();
         });
 
+        let embedded = security::read_embedded_config();
         let default_backend = std::env::var("ASTRAL_BACKEND_URL")
-            .unwrap_or_else(|_| "http://127.0.0.1:8787".to_string());
+            .ok()
+            .filter(|s| !s.trim().is_empty())
+            .or_else(|| {
+                embedded
+                    .as_ref()
+                    .and_then(|c| c.backend_url.clone())
+                    .filter(|s| !s.trim().is_empty())
+            })
+            .or_else(|| {
+                option_env!("ASTRAL_BACKEND_URL")
+                    .filter(|s| !s.trim().is_empty())
+                    .map(str::to_string)
+            })
+            .unwrap_or_else(|| "http://127.0.0.1:8787".to_string());
         let default_dir = std::env::var("ASTRAL_CLIENT_DIR")
             .unwrap_or_else(|_| r"D:\JAVA-Projects\Astral".to_string());
         let pinned_pubkey = std::env::var("ASTRAL_PUBKEY_HEX")
             .ok()
             .filter(|s| !s.trim().is_empty())
+            .or_else(|| {
+                embedded
+                    .as_ref()
+                    .and_then(|c| c.pinned_pubkey.clone())
+                    .filter(|s| !s.trim().is_empty())
+            })
             .or_else(|| security::compile_time_pinned_pubkey().map(str::to_string))
             .unwrap_or_default();
 
