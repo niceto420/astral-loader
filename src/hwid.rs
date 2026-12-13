@@ -86,8 +86,8 @@ fn reg_read_string(_subkey: &str, _value_name: &str) -> Option<String> {
 
 #[cfg(target_arch = "x86_64")]
 fn cpuid_fingerprint() -> Option<String> {
-    let r0 = core::arch::x86_64::__cpuid(0);
-    let r1 = core::arch::x86_64::__cpuid(1);
+    #[allow(unused_unsafe)]
+    let (r0, r1) = unsafe { (core::arch::x86_64::__cpuid(0), core::arch::x86_64::__cpuid(1)) };
     Some(format!(
         "{:08x}-{:08x}-{:08x}-{:08x}",
         r0.ebx, r0.edx, r0.ecx, r1.eax
