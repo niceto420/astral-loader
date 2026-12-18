@@ -520,6 +520,7 @@ impl BackendApi {
         let _ = req.send();
     }
 
+    #[allow(dead_code)]
     pub fn logout(&self, access_token: &str) {
         let url = format!("{}/api/v1/auth/logout", self.base_url);
         let _ = self.http.post(&url).bearer_auth(access_token).send();
