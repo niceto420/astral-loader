@@ -865,7 +865,7 @@ impl AstralLoaderApp {
         );
         ui.add_space(6.0);
 
-        let full_w = ui.available_width().round();
+        let full_w = ui.available_width().round().max(0.0);
         let height = 38.0;
         let (raw_rect, _) = ui.allocate_exact_size(Vec2::new(full_w, height), Sense::hover());
         let rect = Rect::from_min_max(snap_pos(raw_rect.min), snap_pos(raw_rect.max));
@@ -989,7 +989,7 @@ impl AstralLoaderApp {
         elapsed: f32,
         needs_repaint: &mut bool,
     ) -> bool {
-        let w = ui.available_width().round();
+        let w = ui.available_width().round().max(0.0);
         let h = 40.0;
         let (raw_rect, resp) = ui.allocate_exact_size(
             Vec2::new(w, h),
@@ -1321,6 +1321,9 @@ impl eframe::App for AstralLoaderApp {
             .frame(egui::Frame::NONE)
             .show(ctx, |ui| {
                 let win_rect = ui.max_rect();
+                if win_rect.width() < 64.0 || win_rect.height() < 64.0 {
+                    return;
+                }
                 let painter = ui.painter().clone();
 
                 // 1. Main opaque slate-charcoal window shell (NO outer gray border!)
@@ -1680,7 +1683,7 @@ impl eframe::App for AstralLoaderApp {
                             }
 
                             // Unified joined panel (Version | Build + Game directory + JVM arguments)
-                            let panel_w = content_ui.available_width().round();
+                            let panel_w = content_ui.available_width().round().max(0.0);
                             let meta_h = 36.0;
                             let field_section_h = 68.0;
                             let panel_h = meta_h + 1.0 + field_section_h + 1.0 + field_section_h;
@@ -1917,7 +1920,7 @@ impl eframe::App for AstralLoaderApp {
                             // Subscription summary text (or error if launch failed)
                             content_ui.add_space(12.0);
                             let (sub_rect, _) = content_ui.allocate_exact_size(
-                                Vec2::new(content_ui.available_width().round(), 20.0),
+                                Vec2::new(content_ui.available_width().round().max(0.0), 20.0),
                                 Sense::hover(),
                             );
                             if self.status_is_error && !self.status_text.is_empty() {
@@ -2040,7 +2043,7 @@ impl eframe::App for AstralLoaderApp {
                         }
 
                         // Reserved message slot between Password and Continue (matches header-to-input spacing)
-                        let inner_w = content_ui.available_width().round();
+                        let inner_w = content_ui.available_width().round().max(0.0);
                         let err_galley = if self.status_is_error && !self.status_text.is_empty() {
                             Some(content_ui.painter().layout(
                                 self.status_text.clone(),
