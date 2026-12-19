@@ -52,6 +52,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 
 pub enum LaunchOutcome {
     Running(Child, PathBuf),
+    #[allow(dead_code)]
     TokenOnly(String),
 }
 
@@ -314,6 +315,7 @@ fn spawn_in_memory_payload_pipe(mut payload_bytes: Vec<u8>) -> Option<(String, S
 /// plaintext on disk, streams any downloaded client payload strictly in memory over an encrypted
 /// one-shot Named Pipe (NEVER writing the JAR to a disk cache folder), and launches the JVM
 /// in hardened mode.
+#[allow(dead_code)]
 pub fn launch_client(
     launch_token: &str,
     backend_url: &str,
@@ -400,6 +402,173 @@ pub fn launch_client(
     }
 }
 
+/// Production (release) launcher: spawns Minecraft 26.4.1 + Fabric 0.20.1 directly via Java 25
+/// without Gradle, streaming the encrypted client JAR strictly in memory over a one-shot
+/// Windows Named Pipe into `astral_guard.dll` + `astral-bootstrap.jar`.
+#[allow(dead_code)]
+pub fn launch_production_client(
+    runtime: &crate::mc_runtime::PreparedRuntime,
+    launch_token: &str,
+    backend_url: &str,
+    pinned_pubkey_hex: Option<&str>,
+    in_memory_payload: Vec<u8>,
+    game_dir: Option<&str>,
+    jvm_args: Option<&str>,
+) -> Result<LaunchOutcome, String> {
+    let data_dir = loader_data_dir();
+    let nonce = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis())
+        .unwrap_or(0);
+
+    let mut mask_key = [0u8; 32];
+    rand::rngs::OsRng.fill_bytes(&mut mask_key);
+    let mask_hex = hex::encode(mask_key);
+
+    let sealed_hex = seal_token(launch_token.as_bytes(), &mask_key);
+    mask_key.zeroize();
+    let token_file = data_dir.join(format!("lt_{}_{}.bin", std::process::id(), nonce));
+    fs::write(&token_file, sealed_hex)
+        .map_err(|e| format!("Failed writing sealed launch token file: {e}"))?;
+
+    let (pipe_name, ipc_key_hex) = spawn_in_memory_payload_pipe(in_memory_payload)
+        .ok_or_else(|| "Failed initializing in-memory payload transport".to_string())?;
+
+    let resolved_game_dir = game_dir
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| data_dir.join("game"));
+    fs::create_dir_all(&resolved_game_dir)
+        .map_err(|e| format!("Failed creating game directory: {e}"))?;
+
+    let mut cmd = Command::new(&runtime.java_exe);
+    cmd.current_dir(&resolved_game_dir);
+
+    let default_vm_args: Vec<&str> = vec![
+        "-Xms2G",
+        "-Xmx4G",
+        "-XX:+DisableAttachMechanism",
+        "-Djdk.attach.allowAttachSelf=false",
+        "-XX:+UnlockExperimentalVMOptions",
+        "-XX:+UseG1GC",
+        "-XX:G1NewSizePercent=20",
+        "-XX:G1ReservePercent=20",
+        "-XX:MaxGCPauseMillis=10",
+        "-XX:G1HeapRegionSize=32M",
+    ];
+
+    let extra_args: Vec<String> = jvm_args
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| {
+            s.split_whitespace()
+                .filter(|a| {
+                    let l = a.to_ascii_lowercase();
+                    !(l.starts_with("-javaagent")
+                        || l.starts_with("-agentpath")
+                        || l.starts_with("-agentlib")
+                        || l.starts_with("-xrun")
+                        || l.starts_with("-xdebug")
+                        || l.starts_with("-dastral."))
+                })
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default();
+
+    let has_xms = extra_args.iter().any(|a| a.starts_with("-Xms"));
+    let has_xmx = extra_args.iter().any(|a| a.starts_with("-Xmx"));
+    for arg in default_vm_args {
+        if (arg.starts_with("-Xms") && has_xms) || (arg.starts_with("-Xmx") && has_xmx) {
+            continue;
+        }
+        cmd.arg(arg);
+    }
+    for arg in &extra_args {
+        cmd.arg(arg);
+    }
+    for arg in &runtime.fabric_jvm_args {
+        cmd.arg(arg);
+    }
+
+    let add_mods_joined = runtime
+        .add_mods
+        .iter()
+        .map(|p| p.to_string_lossy().to_string())
+        .collect::<Vec<_>>()
+        .join(";");
+
+    let cp_joined = runtime
+        .classpath
+        .iter()
+        .map(|p| p.to_string_lossy().to_string())
+        .collect::<Vec<_>>()
+        .join(";");
+
+    cmd.arg(format!(
+        "-Djava.library.path={}",
+        runtime.natives_dir.display()
+    ))
+    .arg(format!(
+        "-Dastral.guard.path={}",
+        runtime.guard_dll.display()
+    ))
+    .arg(format!("-Dfabric.addMods={add_mods_joined}"))
+    .arg(format!("-agentpath:{}", runtime.guard_dll.display()))
+    .arg(format!("-javaagent:{}", runtime.bootstrap_jar.display()))
+    .arg("-cp")
+    .arg(&cp_joined)
+    .arg(&runtime.main_class)
+    .arg("--version")
+    .arg("26.4.1")
+    .arg("--gameDir")
+    .arg(&resolved_game_dir)
+    .arg("--assetsDir")
+    .arg(&runtime.assets_dir)
+    .arg("--assetIndex")
+    .arg(&runtime.asset_index_id)
+    .arg("--uuid")
+    .arg("00000000-0000-0000-0000-000000000000")
+    .arg("--accessToken")
+    .arg("0")
+    .arg("--userType")
+    .arg("msa")
+    .arg("--username")
+    .arg("Player");
+
+    cmd.env(crate::obf_str!("ASTRAL_LAUNCH_TOKEN_FILE", 0x33), &token_file)
+        .env(crate::obf_str!("ASTRAL_LAUNCH_TOKEN_MASK", 0x45), &mask_hex)
+        .env(crate::obf_str!("ASTRAL_BACKEND_URL", 0x58), backend_url.trim())
+        .env(crate::obf_str!("ASTRAL_HARDENED_MODE", 0x2C), "1")
+        .env(crate::obf_str!("ASTRAL_IPC_PIPE", 0x1D), &pipe_name)
+        .env(crate::obf_str!("ASTRAL_IPC_KEY_HEX", 0x6E), &ipc_key_hex)
+        .env("DISABLE_RTSS_LAYER", "1");
+
+    if let Some(pk) = pinned_pubkey_hex.filter(|s| !s.trim().is_empty()) {
+        cmd.env(crate::obf_str!("ASTRAL_PUBKEY_HEX", 0x71), pk.trim());
+    }
+
+    let log_path = data_dir.join("last_launch.log");
+    if let Ok(log_file) = File::create(&log_path) {
+        if let Ok(err_file) = log_file.try_clone() {
+            cmd.stdout(Stdio::from(log_file))
+                .stderr(Stdio::from(err_file));
+        }
+    }
+
+    #[cfg(windows)]
+    {
+        const CREATE_NO_WINDOW: u32 = 0x08000000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+
+    let child = cmd
+        .spawn()
+        .map_err(|e| format!("Failed to start Astral client: {e}"))?;
+    Ok(LaunchOutcome::Running(child, log_path))
+}
+
 fn seal_token(raw: &[u8], key: &[u8; 32]) -> String {
     let mut out = Vec::with_capacity(raw.len());
     let mut block_idx: u32 = 0;
@@ -422,7 +591,7 @@ fn seal_token(raw: &[u8], key: &[u8; 32]) -> String {
     hex::encode(out)
 }
 
-fn detect_jdk25() -> Option<PathBuf> {
+pub fn detect_jdk25() -> Option<PathBuf> {
     if let Ok(existing) = std::env::var("JAVA_HOME") {
         if existing.contains("25") && Path::new(&existing).exists() {
             return Some(PathBuf::from(existing));

@@ -3,6 +3,8 @@
 mod api;
 mod hwid;
 mod launcher;
+#[allow(dead_code)]
+mod mc_runtime;
 mod security;
 mod theme;
 
@@ -641,20 +643,48 @@ impl AstralLoaderApp {
                         None
                     };
 
-                emit_stage("Authorizing", "Validating session", 0.40);
-                let lt = api.issue_launch_token(&session.access_token, session.user.uid)?;
-                let effective_pk = api.verifying_key_hex().map(str::to_string);
+                #[cfg(debug_assertions)]
+                {
+                    emit_stage("Authorizing", "Validating session", 0.40);
+                    let lt = api.issue_launch_token(&session.access_token, session.user.uid)?;
+                    let effective_pk = api.verifying_key_hex().map(str::to_string);
 
-                emit_stage("Starting Minecraft", "Launching game", 0.50);
-                launcher::launch_client(
-                    &lt.launch_token,
-                    &url,
-                    &astral_dir,
-                    effective_pk.as_deref(),
-                    in_memory_payload,
-                    Some(&game_dir),
-                    Some(&jvm_args),
-                )
+                    emit_stage("Starting Minecraft", "Launching game", 0.50);
+                    launcher::launch_client(
+                        &lt.launch_token,
+                        &url,
+                        &astral_dir,
+                        effective_pk.as_deref(),
+                        in_memory_payload,
+                        Some(&game_dir),
+                        Some(&jvm_args),
+                    )
+                }
+
+                #[cfg(not(debug_assertions))]
+                {
+                    let _ = &astral_dir;
+                    let payload = in_memory_payload.ok_or_else(|| {
+                        "Client build is not configured on the server".to_string()
+                    })?;
+
+                    let runtime = mc_runtime::prepare_runtime(&emit_stage)?;
+
+                    emit_stage("Authorizing", "Validating session", 0.74);
+                    let lt = api.issue_launch_token(&session.access_token, session.user.uid)?;
+                    let effective_pk = api.verifying_key_hex().map(str::to_string);
+
+                    emit_stage("Starting Minecraft", "Launching game", 0.78);
+                    launcher::launch_production_client(
+                        &runtime,
+                        &lt.launch_token,
+                        &url,
+                        effective_pk.as_deref(),
+                        payload,
+                        Some(&game_dir),
+                        Some(&jvm_args),
+                    )
+                }
             })();
 
             match result {
