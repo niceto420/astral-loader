@@ -448,6 +448,7 @@ pub fn launch_production_client(
     let default_vm_args: Vec<&str> = vec![
         "-Xms2G",
         "-Xmx4G",
+        "--enable-native-access=ALL-UNNAMED",
         "-XX:+DisableAttachMechanism",
         "-Djdk.attach.allowAttachSelf=false",
         "-XX:+UnlockExperimentalVMOptions",

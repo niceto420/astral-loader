@@ -12,6 +12,10 @@ public final class AstralGuardNative {
 
     public static native boolean isReady();
 
+    public static native long deriveKey(long salt);
+
+    public static native long runtimeMask();
+
     public static native boolean exists(String path);
 
     public static native boolean isDirectory(String path);

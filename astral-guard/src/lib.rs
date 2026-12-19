@@ -3,6 +3,7 @@ use chacha20poly1305::{ChaCha20Poly1305, Key, Nonce};
 use jni::objects::{JClass, JObjectArray, JString};
 use jni::sys::{jboolean, jbyteArray, jlong, JNI_FALSE, JNI_TRUE};
 use jni::JNIEnv;
+use rand::RngCore;
 use std::collections::{BTreeSet, HashMap};
 use std::ffi::{c_char, c_void};
 use std::io::{Cursor, Read};
@@ -26,12 +27,38 @@ use windows_sys::Win32::System::Diagnostics::Debug::{
 #[cfg(windows)]
 use windows_sys::Win32::System::Threading::GetCurrentProcess;
 
+const SHIELD_KEY_ENTRY: &str = "META-INF/.astral.k";
+
+struct EncryptedEntry {
+    nonce: [u8; 12],
+    ciphertext: Vec<u8>,
+    plain_len: usize,
+}
+
 struct InMemoryJarStore {
-    files: HashMap<String, Vec<u8>>,
+    ram_key: [u8; 32],
+    shield_key: u64,
+    files: HashMap<String, EncryptedEntry>,
     dirs: HashMap<String, Vec<String>>,
 }
 
 static STORE: OnceLock<InMemoryJarStore> = OnceLock::new();
+
+#[inline(never)]
+fn native_shield_mask() -> u64 {
+    // Split/computed at runtime so no single static 64-bit constant sits verbatim in .rdata
+    let a: u64 = 0x5A17_93E1_C4D2_8B05u64.rotate_left(13);
+    let b: u64 = 0x3F82_19A7_6E41_D093u64.wrapping_mul(0x9E37_79B9_7F4A_7C15u64);
+    a ^ b ^ 0xA5A5_5A5A_F00D_CAFEu64
+}
+
+#[inline(never)]
+fn splitmix64(mut z: u64) -> u64 {
+    z = z.wrapping_add(0x9E37_79B9_7F4A_7C15);
+    z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+    z ^ (z >> 31)
+}
 
 fn normalize_path(raw: &str) -> String {
     let mut s = raw.replace('\\', "/");
@@ -44,10 +71,7 @@ fn normalize_path(raw: &str) -> String {
     s
 }
 
-fn register_dir_chain(
-    dir_sets: &mut HashMap<String, BTreeSet<String>>,
-    dir_path: &str,
-) {
+fn register_dir_chain(dir_sets: &mut HashMap<String, BTreeSet<String>>, dir_path: &str) {
     dir_sets.entry(String::new()).or_default();
     if dir_path.is_empty() {
         return;
@@ -71,9 +95,15 @@ fn load_zip_into_store(zip_bytes: &[u8]) -> Result<InMemoryJarStore, String> {
     let mut archive =
         zip::ZipArchive::new(cursor).map_err(|e| format!("Invalid payload archive: {e}"))?;
 
-    let mut files: HashMap<String, Vec<u8>> = HashMap::with_capacity(archive.len());
+    let mut ram_key = [0u8; 32];
+    rand::rngs::OsRng.fill_bytes(&mut ram_key);
+    let cipher = ChaCha20Poly1305::new(Key::from_slice(&ram_key));
+
+    let mut files: HashMap<String, EncryptedEntry> = HashMap::with_capacity(archive.len());
     let mut dir_sets: HashMap<String, BTreeSet<String>> = HashMap::new();
     dir_sets.insert(String::new(), BTreeSet::new());
+
+    let mut shield_key: u64 = 0;
 
     for i in 0..archive.len() {
         let mut entry = archive
@@ -91,6 +121,24 @@ fn load_zip_into_store(zip_bytes: &[u8]) -> Result<InMemoryJarStore, String> {
                 .read_to_end(&mut buf)
                 .map_err(|e| format!("Failed decompressing entry {norm}: {e}"))?;
 
+            // Consume and strip hidden build shield key so Java / memory dumpers can never access it.
+            if norm == SHIELD_KEY_ENTRY {
+                if buf.len() >= 16 {
+                    let masked = u64::from_be_bytes([
+                        buf[0], buf[1], buf[2], buf[3], buf[4], buf[5], buf[6], buf[7],
+                    ]);
+                    let tag = u64::from_be_bytes([
+                        buf[8], buf[9], buf[10], buf[11], buf[12], buf[13], buf[14], buf[15],
+                    ]);
+                    let candidate = masked ^ native_shield_mask();
+                    if splitmix64(candidate ^ 0x5348_4945_4C44_5633u64) == tag {
+                        shield_key = candidate;
+                    }
+                }
+                buf.zeroize();
+                continue;
+            }
+
             if let Some(pos) = norm.rfind('/') {
                 let parent = &norm[..pos];
                 let name = &norm[pos + 1..];
@@ -105,7 +153,31 @@ fn load_zip_into_store(zip_bytes: &[u8]) -> Result<InMemoryJarStore, String> {
                     .or_default()
                     .insert(norm.clone());
             }
-            files.insert(norm, buf);
+
+            // Encrypt every entry at rest in native RAM using per-process ephemeral ChaCha20-Poly1305
+            // so zero plaintext 0xCAFEBABE classfiles or ZIP headers sit in native heap memory.
+            let mut entry_nonce = [0u8; 12];
+            rand::rngs::OsRng.fill_bytes(&mut entry_nonce);
+            let plain_len = buf.len();
+            let ciphertext = cipher
+                .encrypt(
+                    Nonce::from_slice(&entry_nonce),
+                    Payload {
+                        msg: &buf,
+                        aad: norm.as_bytes(),
+                    },
+                )
+                .map_err(|_| format!("Failed sealing RAM entry {norm}"))?;
+            buf.zeroize();
+
+            files.insert(
+                norm,
+                EncryptedEntry {
+                    nonce: entry_nonce,
+                    ciphertext,
+                    plain_len,
+                },
+            );
         }
     }
 
@@ -114,7 +186,12 @@ fn load_zip_into_store(zip_bytes: &[u8]) -> Result<InMemoryJarStore, String> {
         .map(|(k, v)| (k, v.into_iter().collect()))
         .collect();
 
-    Ok(InMemoryJarStore { files, dirs })
+    Ok(InMemoryJarStore {
+        ram_key,
+        shield_key,
+        files,
+        dirs,
+    })
 }
 
 #[cfg(windows)]
@@ -305,10 +382,43 @@ pub extern "system" fn Java_cc_astralclient_bootstrap_AstralGuardNative_isReady(
     _env: JNIEnv,
     _class: JClass,
 ) -> jboolean {
-    if STORE.get().is_some() {
+    if STORE.get().is_some() && !is_debugger_attached() {
         JNI_TRUE
     } else {
         JNI_FALSE
+    }
+}
+
+/// Native key derivation bound to the build's stripped `shield_key` and live environment integrity.
+/// Without a valid live Named Pipe delivery + clean non-debugged process, returns corrupted entropy.
+#[no_mangle]
+pub extern "system" fn Java_cc_astralclient_bootstrap_AstralGuardNative_deriveKey(
+    _env: JNIEnv,
+    _class: JClass,
+    salt: jlong,
+) -> jlong {
+    let Some(store) = STORE.get() else {
+        return splitmix64((salt as u64) ^ 0xDEAD_BEEF_CAFE_BABEu64) as jlong;
+    };
+    let tamper_poison: u64 = if is_debugger_attached() {
+        0xBAAD_F00D_1337_C0DEu64
+    } else {
+        0u64
+    };
+    splitmix64((salt as u64) ^ store.shield_key ^ tamper_poison) as jlong
+}
+
+/// Returns 0 in a valid un-tampered runtime; non-zero under debugger or missing native store.
+/// Used by Astral-Shield v3 control-flow flattening & opaque predicates so static analysis cannot fold them.
+#[no_mangle]
+pub extern "system" fn Java_cc_astralclient_bootstrap_AstralGuardNative_runtimeMask(
+    _env: JNIEnv,
+    _class: JClass,
+) -> jlong {
+    if STORE.get().is_some() && !is_debugger_attached() {
+        0
+    } else {
+        0x517C_C1B7_2722_0A95u64 as jlong
     }
 }
 
@@ -365,7 +475,11 @@ pub extern "system" fn Java_cc_astralclient_bootstrap_AstralGuardNative_getSize(
         return -1;
     };
     let norm = normalize_path(&raw.to_string_lossy());
-    store.files.get(&norm).map(|b| b.len() as jlong).unwrap_or(-1)
+    store
+        .files
+        .get(&norm)
+        .map(|e| e.plain_len as jlong)
+        .unwrap_or(-1)
 }
 
 #[no_mangle]
@@ -381,13 +495,25 @@ pub extern "system" fn Java_cc_astralclient_bootstrap_AstralGuardNative_readEntr
         return std::ptr::null_mut();
     };
     let norm = normalize_path(&raw.to_string_lossy());
-    let Some(bytes) = store.files.get(&norm) else {
+    let Some(enc) = store.files.get(&norm) else {
         return std::ptr::null_mut();
     };
-    match env.byte_array_from_slice(bytes) {
+    let cipher = ChaCha20Poly1305::new(Key::from_slice(&store.ram_key));
+    let Ok(mut plain) = cipher.decrypt(
+        Nonce::from_slice(&enc.nonce),
+        Payload {
+            msg: &enc.ciphertext,
+            aad: norm.as_bytes(),
+        },
+    ) else {
+        return std::ptr::null_mut();
+    };
+    let res = match env.byte_array_from_slice(&plain) {
         Ok(arr) => arr.into_raw(),
         Err(_) => std::ptr::null_mut(),
-    }
+    };
+    plain.zeroize();
+    res
 }
 
 #[no_mangle]
