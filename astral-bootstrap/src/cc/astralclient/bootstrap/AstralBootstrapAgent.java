@@ -1,11 +1,14 @@
 package cc.astralclient.bootstrap;
 
-import org.objectweb.asm.ClassReader;
-import org.objectweb.asm.ClassVisitor;
-import org.objectweb.asm.ClassWriter;
-import org.objectweb.asm.MethodVisitor;
-import org.objectweb.asm.Opcodes;
-
+import java.lang.classfile.ClassFile;
+import java.lang.classfile.ClassModel;
+import java.lang.classfile.ClassTransform;
+import java.lang.classfile.CodeBuilder;
+import java.lang.classfile.CodeElement;
+import java.lang.classfile.CodeTransform;
+import java.lang.constant.ClassDesc;
+import java.lang.constant.ConstantDescs;
+import java.lang.constant.MethodTypeDesc;
 import java.lang.instrument.ClassFileTransformer;
 import java.lang.instrument.Instrumentation;
 import java.security.ProtectionDomain;
@@ -13,6 +16,8 @@ import java.security.ProtectionDomain;
 public final class AstralBootstrapAgent {
     private static final String PROTOCOL_PKG = "cc.astralclient.bootstrap.protocol";
     private static final String TARGET_CLASS = "net/fabricmc/loader/impl/discovery/ModDiscoverer";
+    private static final ClassDesc HOOK_OWNER = ClassDesc.of("cc.astralclient.bootstrap.AstralMemModHook");
+    private static final MethodTypeDesc HOOK_DESC = MethodTypeDesc.of(ConstantDescs.CD_void, ConstantDescs.CD_Object);
 
     private AstralBootstrapAgent() {}
 
@@ -43,33 +48,23 @@ public final class AstralBootstrapAgent {
                     return null;
                 }
                 try {
-                    ClassReader cr = new ClassReader(classfileBuffer);
-                    ClassWriter cw = new ClassWriter(cr, ClassWriter.COMPUTE_MAXS);
-                    ClassVisitor cv = new ClassVisitor(Opcodes.ASM9, cw) {
-                        @Override
-                        public MethodVisitor visitMethod(int access, String name, String descriptor, String signature, String[] exceptions) {
-                            MethodVisitor mv = super.visitMethod(access, name, descriptor, signature, exceptions);
-                            if ("discoverMods".equals(name)) {
-                                return new MethodVisitor(Opcodes.ASM9, mv) {
-                                    @Override
-                                    public void visitCode() {
-                                        super.visitCode();
-                                        mv.visitVarInsn(Opcodes.ALOAD, 0);
-                                        mv.visitMethodInsn(
-                                                Opcodes.INVOKESTATIC,
-                                                "cc/astralclient/bootstrap/AstralMemModHook",
-                                                "register",
-                                                "(Ljava/lang/Object;)V",
-                                                false
-                                        );
-                                    }
-                                };
+                    ClassFile cf = ClassFile.of();
+                    ClassModel model = cf.parse(classfileBuffer);
+                    return cf.transformClass(model, ClassTransform.transformingMethodBodies(
+                            mm -> mm.methodName().equalsString("discoverMods"),
+                            new CodeTransform() {
+                                @Override
+                                public void atStart(CodeBuilder cb) {
+                                    cb.aload(0);
+                                    cb.invokestatic(HOOK_OWNER, "register", HOOK_DESC);
+                                }
+
+                                @Override
+                                public void accept(CodeBuilder cb, CodeElement element) {
+                                    cb.with(element);
+                                }
                             }
-                            return mv;
-                        }
-                    };
-                    cr.accept(cv, 0);
-                    return cw.toByteArray();
+                    ));
                 } catch (Throwable t) {
                     System.err.println("[astral-bootstrap] Failed transforming ModDiscoverer: " + t);
                     t.printStackTrace(System.err);

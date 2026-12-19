@@ -516,6 +516,7 @@ pub fn launch_production_client(
         runtime.guard_dll.display()
     ))
     .arg(format!("-Dfabric.addMods={add_mods_joined}"))
+    .arg(format!("-Xbootclasspath/a:{}", runtime.bootstrap_jar.display()))
     .arg(format!("-agentpath:{}", runtime.guard_dll.display()))
     .arg(format!("-javaagent:{}", runtime.bootstrap_jar.display()))
     .arg("-cp")

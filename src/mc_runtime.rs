@@ -751,9 +751,9 @@ pub fn prepare_runtime(progress: &dyn Fn(&str, &str, f32)) -> Result<PreparedRun
         }
     }
 
-    // 8. Guard DLL + Bootstrap JAR
+    // 8. Guard DLL + Bootstrap JAR (loaded on Bootstrap ClassLoader via -Xbootclasspath/a,
+    // NEVER on -cp so Fabric's KnotClassLoader never loads a duplicate AstralGuardNative)
     let (guard_dll, bootstrap_jar) = ensure_guard_files(&runtime_dir)?;
-    classpath.push(bootstrap_jar.clone());
 
     let mut fabric_jvm_args = Vec::new();
     if let Some(args) = fabric_json.arguments {
