@@ -1,5 +1,5 @@
 use reqwest::blocking::Client;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use sha1::{Digest as Sha1Digest, Sha1};
 use std::collections::{HashMap, HashSet};
 use std::fs::{self, File};
@@ -24,6 +24,7 @@ const VIAFABRICPLUS_URL: &str =
 const ADOPTIUM_JRE25_URL: &str =
     "https://api.adoptium.net/v3/binary/latest/25/ga/windows/x64/jre/hotspot/normal/eclipse";
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PreparedRuntime {
     pub java_exe: PathBuf,
     pub classpath: Vec<PathBuf>,

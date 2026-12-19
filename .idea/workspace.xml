@@ -1,56 +1,8 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <project version="4">
   <component name="ChangeListManager">
-    <list default="true" id="2d1fb189-3a38-443c-8934-b9053de23cb1" name="Changes" comment="test">
-      <change afterPath="$PROJECT_DIR$/assets/guard/boot/cc/astralclient/bootstrap/AstralGuardNative.class" afterDir="false" />
-      <change afterPath="$PROJECT_DIR$/assets/guard/boot/cc/astralclient/bootstrap/MemFs$A.class" afterDir="false" />
-      <change afterPath="$PROJECT_DIR$/assets/guard/boot/cc/astralclient/bootstrap/MemFs$B.class" afterDir="false" />
-      <change afterPath="$PROJECT_DIR$/assets/guard/boot/cc/astralclient/bootstrap/MemFs$C.class" afterDir="false" />
-      <change afterPath="$PROJECT_DIR$/assets/guard/boot/cc/astralclient/bootstrap/MemFs$D.class" afterDir="false" />
-      <change afterPath="$PROJECT_DIR$/assets/guard/boot/cc/astralclient/bootstrap/MemFs$E.class" afterDir="false" />
-      <change afterPath="$PROJECT_DIR$/assets/guard/boot/cc/astralclient/bootstrap/MemFs$F.class" afterDir="false" />
-      <change afterPath="$PROJECT_DIR$/assets/guard/boot/cc/astralclient/bootstrap/MemFs.class" afterDir="false" />
-      <change afterPath="$PROJECT_DIR$/assets/guard/boot/cc/astralclient/bootstrap/MemHook$P.class" afterDir="false" />
-      <change afterPath="$PROJECT_DIR$/assets/guard/boot/cc/astralclient/bootstrap/MemHook$T.class" afterDir="false" />
-      <change afterPath="$PROJECT_DIR$/assets/guard/boot/cc/astralclient/bootstrap/MemHook.class" afterDir="false" />
-      <change afterPath="$PROJECT_DIR$/assets/guard/boot/cc/astralclient/bootstrap/MemUrl$A.class" afterDir="false" />
-      <change afterPath="$PROJECT_DIR$/assets/guard/boot/cc/astralclient/bootstrap/MemUrl$F.class" afterDir="false" />
-      <change afterPath="$PROJECT_DIR$/assets/guard/boot/cc/astralclient/bootstrap/MemUrl.class" afterDir="false" />
-      <change afterPath="$PROJECT_DIR$/astral-bootstrap/src/cc/astralclient/bootstrap/MemFs.java" afterDir="false" />
-      <change afterPath="$PROJECT_DIR$/astral-bootstrap/src/cc/astralclient/bootstrap/MemHook.java" afterDir="false" />
-      <change afterPath="$PROJECT_DIR$/astral-bootstrap/src/cc/astralclient/bootstrap/MemUrl.java" afterDir="false" />
-      <change afterPath="$PROJECT_DIR$/src/embedded_jvm.rs" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/Cargo.lock" beforeDir="false" afterPath="$PROJECT_DIR$/Cargo.lock" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/Cargo.toml" beforeDir="false" afterPath="$PROJECT_DIR$/Cargo.toml" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/assets/guard/astral-bootstrap.jar" beforeDir="false" />
-      <change beforePath="$PROJECT_DIR$/assets/guard/astral_guard.dll" beforeDir="false" />
-      <change beforePath="$PROJECT_DIR$/assets/icons/astral.ico" beforeDir="false" afterPath="$PROJECT_DIR$/assets/icons/astral.ico" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/astral-bootstrap/build/classes/META-INF/MANIFEST.MF" beforeDir="false" />
-      <change beforePath="$PROJECT_DIR$/astral-bootstrap/build/classes/META-INF/services/java.nio.file.spi.FileSystemProvider" beforeDir="false" />
-      <change beforePath="$PROJECT_DIR$/astral-bootstrap/build/classes/cc/astralclient/bootstrap/AstralBootstrapAgent$1$1.class" beforeDir="false" />
-      <change beforePath="$PROJECT_DIR$/astral-bootstrap/build/classes/cc/astralclient/bootstrap/AstralBootstrapAgent$1.class" beforeDir="false" />
-      <change beforePath="$PROJECT_DIR$/astral-bootstrap/build/classes/cc/astralclient/bootstrap/AstralBootstrapAgent.class" beforeDir="false" />
-      <change beforePath="$PROJECT_DIR$/astral-bootstrap/build/classes/cc/astralclient/bootstrap/AstralGuardNative.class" beforeDir="false" />
-      <change beforePath="$PROJECT_DIR$/astral-bootstrap/build/classes/cc/astralclient/bootstrap/AstralMemModHook.class" beforeDir="false" />
-      <change beforePath="$PROJECT_DIR$/astral-bootstrap/build/classes/cc/astralclient/bootstrap/MemFileSystemProvider$1.class" beforeDir="false" />
-      <change beforePath="$PROJECT_DIR$/astral-bootstrap/build/classes/cc/astralclient/bootstrap/MemFileSystemProvider$2.class" beforeDir="false" />
-      <change beforePath="$PROJECT_DIR$/astral-bootstrap/build/classes/cc/astralclient/bootstrap/MemFileSystemProvider$MemBasicAttributes.class" beforeDir="false" />
-      <change beforePath="$PROJECT_DIR$/astral-bootstrap/build/classes/cc/astralclient/bootstrap/MemFileSystemProvider$MemFileSystem.class" beforeDir="false" />
-      <change beforePath="$PROJECT_DIR$/astral-bootstrap/build/classes/cc/astralclient/bootstrap/MemFileSystemProvider$MemPath.class" beforeDir="false" />
-      <change beforePath="$PROJECT_DIR$/astral-bootstrap/build/classes/cc/astralclient/bootstrap/MemFileSystemProvider$ReadOnlyByteArrayChannel.class" beforeDir="false" />
-      <change beforePath="$PROJECT_DIR$/astral-bootstrap/build/classes/cc/astralclient/bootstrap/MemFileSystemProvider.class" beforeDir="false" />
-      <change beforePath="$PROJECT_DIR$/astral-bootstrap/build/classes/cc/astralclient/bootstrap/protocol/astralmem/Handler$MemUrlConnection.class" beforeDir="false" />
-      <change beforePath="$PROJECT_DIR$/astral-bootstrap/build/classes/cc/astralclient/bootstrap/protocol/astralmem/Handler.class" beforeDir="false" />
-      <change beforePath="$PROJECT_DIR$/astral-bootstrap/src/cc/astralclient/bootstrap/AstralBootstrapAgent.java" beforeDir="false" />
-      <change beforePath="$PROJECT_DIR$/astral-bootstrap/src/cc/astralclient/bootstrap/AstralGuardNative.java" beforeDir="false" afterPath="$PROJECT_DIR$/astral-bootstrap/src/cc/astralclient/bootstrap/AstralGuardNative.java" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/astral-bootstrap/src/cc/astralclient/bootstrap/AstralMemModHook.java" beforeDir="false" />
-      <change beforePath="$PROJECT_DIR$/astral-bootstrap/src/cc/astralclient/bootstrap/MemFileSystemProvider.java" beforeDir="false" />
-      <change beforePath="$PROJECT_DIR$/astral-bootstrap/src/cc/astralclient/bootstrap/protocol/astralmem/Handler.java" beforeDir="false" />
-      <change beforePath="$PROJECT_DIR$/build.rs" beforeDir="false" afterPath="$PROJECT_DIR$/build.rs" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/launcher.rs" beforeDir="false" afterPath="$PROJECT_DIR$/src/launcher.rs" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/main.rs" beforeDir="false" afterPath="$PROJECT_DIR$/src/main.rs" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/mc_runtime.rs" beforeDir="false" afterPath="$PROJECT_DIR$/src/mc_runtime.rs" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/theme.rs" beforeDir="false" afterPath="$PROJECT_DIR$/src/theme.rs" afterDir="false" />
+    <list default="true" id="2d1fb189-3a38-443c-8934-b9053de23cb1" name="Changes" comment="seeexxyy">
+      <change beforePath="$PROJECT_DIR$/.idea/workspace.xml" beforeDir="false" afterPath="$PROJECT_DIR$/.idea/workspace.xml" afterDir="false" />
     </list>
     <option name="SHOW_DIALOG" value="false" />
     <option name="HIGHLIGHT_CONFLICTS" value="true" />
@@ -195,7 +147,15 @@
       <option name="project" value="LOCAL" />
       <updated>1797666762251</updated>
     </task>
-    <option name="localTasksCounter" value="12" />
+    <task id="LOCAL-00012" summary="seeexxyy">
+      <option name="closed" value="true" />
+      <created>1797711179248</created>
+      <option name="number" value="00012" />
+      <option name="presentableId" value="LOCAL-00012" />
+      <option name="project" value="LOCAL" />
+      <updated>1797711179248</updated>
+    </task>
+    <option name="localTasksCounter" value="13" />
     <servers />
   </component>
   <component name="TypeScriptGeneratedFilesManager">
@@ -211,6 +171,7 @@
     <MESSAGE value="hjdj" />
     <MESSAGE value="asdasd" />
     <MESSAGE value="test" />
-    <option name="LAST_COMMIT_MESSAGE" value="test" />
+    <MESSAGE value="seeexxyy" />
+    <option name="LAST_COMMIT_MESSAGE" value="seeexxyy" />
   </component>
 </project>

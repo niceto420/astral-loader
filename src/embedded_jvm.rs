@@ -5,11 +5,13 @@ use jni::objects::{JByteArray, JClass, JObject, JObjectArray, JString, JValue};
 use jni::sys::{jboolean, jbyteArray, jint, jlong, jobject, jobjectArray, JNI_FALSE, JNI_OK, JNI_TRUE};
 use jni::{JNIEnv, JavaVM, NativeMethod};
 use rand::RngCore;
+use serde::{Deserialize, Serialize};
 use std::collections::{BTreeSet, HashMap};
 use std::ffi::{c_char, c_void, CStr, CString};
 use std::fs;
-use std::io::{Cursor, Read};
+use std::io::{Cursor, Read, Write};
 use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::OnceLock;
 use std::thread;
@@ -37,6 +39,19 @@ const JVMTI_ENABLE: jint = 1;
 const JVMTI_DISABLE: jint = 0;
 const JVMTI_EVENT_CLASS_FILE_LOAD_HOOK: jint = 54;
 
+#[derive(Serialize, Deserialize)]
+struct HostLaunchSpec {
+    runtime: PreparedRuntime,
+    launch_token: String,
+    backend_url: String,
+    pinned_pubkey_hex: Option<String>,
+    game_dir: String,
+    jvm_args: String,
+}
+
+pub const HOST_MODE_ENV: &str = "ASTRAL_HOST_MODE";
+const HOST_KEY_ENV: &str = "ASTRAL_HOST_KEY";
+
 pub struct PendingJvmLaunch {
     pub runtime: PreparedRuntime,
     pub launch_token: String,
@@ -45,6 +60,184 @@ pub struct PendingJvmLaunch {
     pub payload_bytes: Vec<u8>,
     pub game_dir: String,
     pub jvm_args: String,
+}
+
+/// Spawns a clean, headless child instance of `astral-loader.exe` (zero `eframe`/`winit`/`OpenGL`/COM
+/// state so Minecraft 26.4.1's SDL3 + Vulkan window initializes without any Win32/WGL deadlock),
+/// streaming the ChaCha20-Poly1305 encrypted launch spec + client JAR strictly over an anonymous
+/// inherited stdin pipe (invisible in `\\.\pipe\`, zero Astral files on disk).
+pub fn spawn_clean_host_process(
+    mut pending: PendingJvmLaunch,
+) -> Result<(Child, PathBuf), String> {
+    let exe = std::env::current_exe()
+        .map_err(|e| format!("Failed resolving loader executable path: {e}"))?;
+
+    let spec = HostLaunchSpec {
+        runtime: pending.runtime,
+        launch_token: pending.launch_token,
+        backend_url: pending.backend_url,
+        pinned_pubkey_hex: pending.pinned_pubkey_hex,
+        game_dir: pending.game_dir,
+        jvm_args: pending.jvm_args,
+    };
+    let mut meta_json = serde_json::to_vec(&spec)
+        .map_err(|e| format!("Failed serializing launch spec: {e}"))?;
+
+    let mut plain = Vec::with_capacity(4 + meta_json.len() + pending.payload_bytes.len());
+    plain.extend_from_slice(&(meta_json.len() as u32).to_be_bytes());
+    plain.extend_from_slice(&meta_json);
+    plain.extend_from_slice(&pending.payload_bytes);
+    meta_json.zeroize();
+    pending.payload_bytes.zeroize();
+
+    let mut key_bytes = [0u8; 32];
+    let mut nonce_bytes = [0u8; 12];
+    rand::rngs::OsRng.fill_bytes(&mut key_bytes);
+    rand::rngs::OsRng.fill_bytes(&mut nonce_bytes);
+
+    let cipher = ChaCha20Poly1305::new(Key::from_slice(&key_bytes));
+    let mut ct = cipher
+        .encrypt(
+            Nonce::from_slice(&nonce_bytes),
+            Payload {
+                msg: &plain,
+                aad: b"astral-host-v1",
+            },
+        )
+        .map_err(|_| "Failed encrypting in-memory launch payload".to_string())?;
+    plain.zeroize();
+
+    let mut key_nonce_hex = format!("{}{}", hex::encode(key_bytes), hex::encode(nonce_bytes));
+    key_bytes.zeroize();
+    nonce_bytes.zeroize();
+
+    let data_dir = crate::launcher::loader_data_dir();
+    let log_path = data_dir.join("last_launch.log");
+    let _ = fs::write(&log_path, b"");
+
+    let mut cmd = Command::new(&exe);
+    cmd.stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .env(HOST_MODE_ENV, "1")
+        .env(HOST_KEY_ENV, &key_nonce_hex);
+    key_nonce_hex.zeroize();
+
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+
+    let mut child = cmd
+        .spawn()
+        .map_err(|e| format!("Failed starting clean game host process: {e}"))?;
+
+    let Some(mut stdin) = child.stdin.take() else {
+        ct.zeroize();
+        let _ = child.kill();
+        return Err("Failed acquiring anonymous host pipe".to_string());
+    };
+
+    thread::spawn(move || {
+        let len_hdr = (ct.len() as u32).to_be_bytes();
+        let _ = stdin.write_all(&len_hdr);
+        let _ = stdin.write_all(&ct);
+        let _ = stdin.flush();
+        drop(stdin);
+        ct.zeroize();
+    });
+
+    Ok((child, log_path))
+}
+
+/// Entry point for the clean headless child process (`ASTRAL_HOST_MODE=1`).
+/// Runs BEFORE `eframe`/`winit`/`OpenGL` is ever touched.
+pub fn run_host_mode() -> i32 {
+    let res = (|| -> Result<(), String> {
+        let mut key_hex = std::env::var(HOST_KEY_ENV)
+            .map_err(|_| "Missing host transport key".to_string())?;
+        std::env::remove_var(HOST_KEY_ENV);
+
+        let mut raw_kn = hex::decode(key_hex.trim())
+            .map_err(|_| "Invalid host transport key".to_string())?;
+        key_hex.zeroize();
+        if raw_kn.len() != 44 {
+            raw_kn.zeroize();
+            return Err("Invalid host transport key length".to_string());
+        }
+        let mut key_bytes = [0u8; 32];
+        let mut nonce_bytes = [0u8; 12];
+        key_bytes.copy_from_slice(&raw_kn[..32]);
+        nonce_bytes.copy_from_slice(&raw_kn[32..44]);
+        raw_kn.zeroize();
+
+        let mut stdin = std::io::stdin().lock();
+        let mut len_buf = [0u8; 4];
+        stdin
+            .read_exact(&mut len_buf)
+            .map_err(|_| "Failed reading host payload header".to_string())?;
+        let ct_len = u32::from_be_bytes(len_buf) as usize;
+        if ct_len == 0 || ct_len > 256 * 1024 * 1024 {
+            key_bytes.zeroize();
+            nonce_bytes.zeroize();
+            return Err("Invalid host payload length".to_string());
+        }
+        let mut ct = vec![0u8; ct_len];
+        stdin
+            .read_exact(&mut ct)
+            .map_err(|_| "Failed reading host payload".to_string())?;
+        drop(stdin);
+
+        let cipher = ChaCha20Poly1305::new(Key::from_slice(&key_bytes));
+        let plain_res = cipher.decrypt(
+            Nonce::from_slice(&nonce_bytes),
+            Payload {
+                msg: &ct,
+                aad: b"astral-host-v1",
+            },
+        );
+        key_bytes.zeroize();
+        nonce_bytes.zeroize();
+        ct.zeroize();
+
+        let mut plain = plain_res.map_err(|_| "Host payload decryption failed".to_string())?;
+        if plain.len() < 4 {
+            plain.zeroize();
+            return Err("Corrupted host payload".to_string());
+        }
+        let meta_len = u32::from_be_bytes([plain[0], plain[1], plain[2], plain[3]]) as usize;
+        if plain.len() < 4 + meta_len {
+            plain.zeroize();
+            return Err("Truncated host metadata".to_string());
+        }
+        let spec: HostLaunchSpec = serde_json::from_slice(&plain[4..4 + meta_len])
+            .map_err(|_| "Invalid host metadata".to_string())?;
+        let payload_bytes = plain[4 + meta_len..].to_vec();
+        plain.zeroize();
+
+        launch_in_process(PendingJvmLaunch {
+            runtime: spec.runtime,
+            launch_token: spec.launch_token,
+            backend_url: spec.backend_url,
+            pinned_pubkey_hex: spec.pinned_pubkey_hex,
+            payload_bytes,
+            game_dir: spec.game_dir,
+            jvm_args: spec.jvm_args,
+        })
+    })();
+
+    match res {
+        Ok(()) => 0,
+        Err(err) => {
+            let _ = fs::write(
+                crate::launcher::loader_data_dir().join("last_error.log"),
+                &err,
+            );
+            1
+        }
+    }
 }
 
 struct EncryptedEntry {

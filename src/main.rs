@@ -20,7 +20,6 @@ use std::collections::HashMap;
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 use std::sync::mpsc::{self, Receiver};
-use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 use theme::{
@@ -236,7 +235,6 @@ enum WorkerEvent {
     ClientExited(Option<i32>),
     LaunchSuccess(String),
     LaunchError(String),
-    ReadyForEmbeddedLaunch(Box<embedded_jvm::PendingJvmLaunch>),
     DirectoryPicked(Option<String>),
 }
 
@@ -280,7 +278,6 @@ struct AstralLoaderApp {
 
     rx: Receiver<WorkerEvent>,
     tx: mpsc::Sender<WorkerEvent>,
-    pending_jvm_launch: Arc<Mutex<Option<embedded_jvm::PendingJvmLaunch>>>,
 }
 
 impl AstralLoaderApp {
@@ -289,7 +286,6 @@ impl AstralLoaderApp {
         default_backend: String,
         pinned_pubkey: String,
         pre_auth: Option<(HardwareSnapshot, AuthResponse)>,
-        pending_jvm_launch: Arc<Mutex<Option<embedded_jvm::PendingJvmLaunch>>>,
     ) -> Self {
         theme::install_fonts(&cc.egui_ctx);
 
@@ -394,7 +390,6 @@ impl AstralLoaderApp {
             anims: HashMap::new(),
             rx,
             tx,
-            pending_jvm_launch,
         }
     }
 
@@ -506,20 +501,6 @@ impl AstralLoaderApp {
                     self.ready_since = None;
                     self.status_text = err;
                     self.status_is_error = true;
-                }
-                WorkerEvent::ReadyForEmbeddedLaunch(pending) => {
-                    self.busy = false;
-                    self.launching = false;
-                    self.client_running = true;
-                    self.set_launch_progress(1.0);
-                    self.launch_stage_title = "Starting Minecraft".to_string();
-                    self.launch_stage_detail = "Launching game".to_string();
-                    self.status_text = "Starting Minecraft".to_string();
-                    self.status_is_error = false;
-                    if let Ok(mut slot) = self.pending_jvm_launch.lock() {
-                        *slot = Some(*pending);
-                    }
-                    self.closing = true;
                 }
                 WorkerEvent::DirectoryPicked(picked) => {
                     self.browsing_dir = false;
@@ -695,12 +676,12 @@ impl AstralLoaderApp {
 
                     let runtime = mc_runtime::prepare_runtime(&emit_stage)?;
 
-                    emit_stage("Authorizing", "Validating session", 0.80);
+                    emit_stage("Authorizing", "Validating session", 0.74);
                     let lt = api.issue_launch_token(&session.access_token, session.user.uid)?;
                     let effective_pk = api.verifying_key_hex().map(str::to_string);
 
-                    emit_stage("Starting Minecraft", "Launching game", 0.92);
-                    Ok(launcher::LaunchOutcome::Embedded(Box::new(
+                    emit_stage("Starting Minecraft", "Launching game", 0.78);
+                    let (child, log_path) = embedded_jvm::spawn_clean_host_process(
                         embedded_jvm::PendingJvmLaunch {
                             runtime,
                             launch_token: lt.launch_token,
@@ -710,7 +691,8 @@ impl AstralLoaderApp {
                             game_dir: game_dir.clone(),
                             jvm_args: jvm_args.clone(),
                         },
-                    )))
+                    )?;
+                    Ok(launcher::LaunchOutcome::Running(child, log_path))
                 }
             })();
 
@@ -797,11 +779,14 @@ impl AstralLoaderApp {
                         }
 
                         // Confirm Minecraft window & process are open before marking Ready
-                        let found_hwnd = launcher::find_minecraft_window(&pre_existing_java_pids);
+                        let found_hwnd = launcher::find_minecraft_window_for_pid(child.id())
+                            .or_else(|| launcher::find_minecraft_window(&pre_existing_java_pids));
+                        let child_alive = child.try_wait().ok().flatten().is_none();
                         let log_fallback_ready = mc_window_logged_at
                             .map(|t| t.elapsed() >= Duration::from_millis(1500))
                             .unwrap_or(false)
-                            && launcher::has_new_java_process(&pre_existing_java_pids);
+                            && (child_alive
+                                || launcher::has_new_java_process(&pre_existing_java_pids));
 
                         if found_hwnd.is_some() || log_fallback_ready {
                             let _ = tx.send(WorkerEvent::LaunchStarted(
@@ -829,9 +814,7 @@ impl AstralLoaderApp {
                         thread::sleep(Duration::from_millis(120));
                     }
                 }
-                Ok(launcher::LaunchOutcome::Embedded(pending)) => {
-                    let _ = tx.send(WorkerEvent::ReadyForEmbeddedLaunch(pending));
-                }
+                Ok(launcher::LaunchOutcome::Embedded(_)) => {}
                 Ok(launcher::LaunchOutcome::TokenOnly(msg)) => {
                     let _ = tx.send(WorkerEvent::LaunchSuccess(msg));
                 }
@@ -2186,6 +2169,12 @@ impl eframe::App for AstralLoaderApp {
 }
 
 fn main() -> eframe::Result<()> {
+    // Clean headless embedded-JVM host mode: runs BEFORE eframe/winit/OpenGL/COM are ever touched.
+    if std::env::var_os(embedded_jvm::HOST_MODE_ENV).is_some() {
+        std::env::remove_var(embedded_jvm::HOST_MODE_ENV);
+        std::process::exit(embedded_jvm::run_host_mode());
+    }
+
     let (backend_url, pinned_pubkey, loader_token) = resolve_startup_config();
 
     // Debug (developer) builds always require manual Sign in;
@@ -2233,11 +2222,7 @@ fn main() -> eframe::Result<()> {
         ..Default::default()
     };
 
-    let pending_jvm_launch: Arc<Mutex<Option<embedded_jvm::PendingJvmLaunch>>> =
-        Arc::new(Mutex::new(None));
-    let pending_for_app = Arc::clone(&pending_jvm_launch);
-
-    let run_res = eframe::run_native(
+    eframe::run_native(
         "astral",
         options,
         Box::new(move |cc| {
@@ -2246,20 +2231,7 @@ fn main() -> eframe::Result<()> {
                 backend_url,
                 pinned_pubkey,
                 pre_auth,
-                pending_for_app,
             )))
         }),
-    );
-
-    if let Some(pending) = pending_jvm_launch.lock().ok().and_then(|mut g| g.take()) {
-        if let Err(err) = embedded_jvm::launch_in_process(pending) {
-            let _ = std::fs::write(launcher::loader_data_dir().join("last_error.log"), &err);
-            #[cfg(not(debug_assertions))]
-            show_error_dialog("astral", &err);
-            #[cfg(debug_assertions)]
-            eprintln!("[astral-loader] Embedded JVM launch failed: {err}");
-        }
-    }
-
-    run_res
+    )
 }

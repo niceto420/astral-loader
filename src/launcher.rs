@@ -544,6 +544,52 @@ pub fn has_new_java_process(pre_existing_pids: &HashSet<u32>) -> bool {
     current.iter().any(|pid| !pre_existing_pids.contains(pid))
 }
 
+/// Finds a visible top-level Minecraft window owned specifically by `target_pid` (used for the
+/// clean in-process embedded JVM host child).
+#[cfg(windows)]
+pub fn find_minecraft_window_for_pid(target_pid: u32) -> Option<isize> {
+    struct PidSearch {
+        target_pid: u32,
+        found: Option<isize>,
+    }
+
+    unsafe extern "system" fn enum_proc(hwnd: HWND, lparam: LPARAM) -> BOOL {
+        let state = &mut *(lparam as *mut PidSearch);
+        if IsWindowVisible(hwnd) == 0 {
+            return 1;
+        }
+        let mut pid: u32 = 0;
+        GetWindowThreadProcessId(hwnd, &mut pid);
+        if pid != state.target_pid {
+            return 1;
+        }
+        let mut buf = [0u16; 256];
+        let len = GetWindowTextW(hwnd, buf.as_mut_ptr(), buf.len() as i32);
+        if len > 0 {
+            let title = String::from_utf16_lossy(&buf[..len as usize]).to_ascii_lowercase();
+            if title.contains("minecraft") {
+                state.found = Some(hwnd as isize);
+                return 0;
+            }
+        }
+        1
+    }
+
+    let mut state = PidSearch {
+        target_pid,
+        found: None,
+    };
+    unsafe {
+        EnumWindows(Some(enum_proc), (&mut state as *mut PidSearch) as LPARAM);
+    }
+    state.found
+}
+
+#[cfg(not(windows))]
+pub fn find_minecraft_window_for_pid(_target_pid: u32) -> Option<isize> {
+    None
+}
+
 /// Finds the visible top-level Minecraft window (`HWND` as `isize`) owned by a newly spawned
 /// `java.exe` / `javaw.exe` process.
 #[cfg(windows)]
