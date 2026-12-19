@@ -7,6 +7,7 @@ use rand::RngCore;
 use std::collections::{BTreeSet, HashMap};
 use std::ffi::{c_char, c_void};
 use std::io::{Cursor, Read};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::OnceLock;
 use std::thread;
 use std::time::Duration;
@@ -42,7 +43,11 @@ struct InMemoryJarStore {
     dirs: HashMap<String, Vec<String>>,
 }
 
+const RUNTIME_POISON_CONST: u64 = 0x517C_C1B7_2722_0A95u64;
+
 static STORE: OnceLock<InMemoryJarStore> = OnceLock::new();
+static POISON_MASK: AtomicU64 = AtomicU64::new(RUNTIME_POISON_CONST);
+static WATCHDOG_STARTED: AtomicBool = AtomicBool::new(false);
 
 #[inline(never)]
 fn native_shield_mask() -> u64 {
@@ -195,6 +200,19 @@ fn load_zip_into_store(zip_bytes: &[u8]) -> Result<InMemoryJarStore, String> {
 }
 
 #[cfg(windows)]
+#[inline(always)]
+fn is_debugger_fast() -> bool {
+    // Pure user-mode PEB read (~1ns, zero kernel syscalls) for hot-path runtimeMask()/deriveKey().
+    unsafe { IsDebuggerPresent() != 0 }
+}
+
+#[cfg(not(windows))]
+#[inline(always)]
+fn is_debugger_fast() -> bool {
+    false
+}
+
+#[cfg(windows)]
 fn is_debugger_attached() -> bool {
     unsafe {
         if IsDebuggerPresent() != 0 {
@@ -206,6 +224,20 @@ fn is_debugger_attached() -> bool {
         }
     }
     false
+}
+
+fn start_debugger_watchdog() {
+    if WATCHDOG_STARTED.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    let _ = thread::Builder::new()
+        .name("astral-guard-wd".to_string())
+        .spawn(|| loop {
+            if is_debugger_attached() {
+                POISON_MASK.store(RUNTIME_POISON_CONST, Ordering::Release);
+            }
+            thread::sleep(Duration::from_millis(500));
+        });
 }
 
 #[cfg(not(windows))]
@@ -374,6 +406,10 @@ pub unsafe extern "system" fn Agent_OnLoad(
     plaintext.zeroize();
 
     let _ = STORE.set(store);
+    if !is_debugger_attached() {
+        POISON_MASK.store(0, Ordering::Release);
+    }
+    start_debugger_watchdog();
     0
 }
 
@@ -400,7 +436,7 @@ pub extern "system" fn Java_cc_astralclient_bootstrap_AstralGuardNative_deriveKe
     let Some(store) = STORE.get() else {
         return splitmix64((salt as u64) ^ 0xDEAD_BEEF_CAFE_BABEu64) as jlong;
     };
-    let tamper_poison: u64 = if is_debugger_attached() {
+    let tamper_poison: u64 = if POISON_MASK.load(Ordering::Relaxed) != 0 || is_debugger_fast() {
         0xBAAD_F00D_1337_C0DEu64
     } else {
         0u64
@@ -410,15 +446,31 @@ pub extern "system" fn Java_cc_astralclient_bootstrap_AstralGuardNative_deriveKe
 
 /// Returns 0 in a valid un-tampered runtime; non-zero under debugger or missing native store.
 /// Used by Astral-Shield v3 control-flow flattening & opaque predicates so static analysis cannot fold them.
+/// Hot-path: uses a lock-free atomic populated by the background anti-debug watchdog + user-mode PEB read
+/// (zero kernel syscalls per call so high-FPS render loops stay at full speed).
 #[no_mangle]
 pub extern "system" fn Java_cc_astralclient_bootstrap_AstralGuardNative_runtimeMask(
     _env: JNIEnv,
     _class: JClass,
 ) -> jlong {
-    if STORE.get().is_some() && !is_debugger_attached() {
+    let mask = POISON_MASK.load(Ordering::Relaxed);
+    if mask == 0 && !is_debugger_fast() {
         0
     } else {
-        0x517C_C1B7_2722_0A95u64 as jlong
+        RUNTIME_POISON_CONST as jlong
+    }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_cc_astralclient_bootstrap_AstralGuardNative_runtimeMaskNative(
+    _env: JNIEnv,
+    _class: JClass,
+) -> jlong {
+    let mask = POISON_MASK.load(Ordering::Relaxed);
+    if mask == 0 && !is_debugger_fast() {
+        0
+    } else {
+        RUNTIME_POISON_CONST as jlong
     }
 }
 
