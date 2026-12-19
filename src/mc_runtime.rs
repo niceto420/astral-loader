@@ -6,7 +6,7 @@ use std::collections::{HashMap, HashSet};
 use std::fs::{self, File};
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
@@ -186,6 +186,67 @@ fn sha256_file(path: &Path) -> Option<String> {
     Some(hex::encode(hasher.finalize()))
 }
 
+fn unique_tmp_path(dest: &Path) -> PathBuf {
+    static TMP_COUNTER: AtomicU64 = AtomicU64::new(0);
+    let seq = TMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+    let pid = std::process::id();
+    let name = dest
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "download".to_string());
+    dest.with_file_name(format!("{name}.{pid}.{seq}.tmp"))
+}
+
+fn finalize_temp_file(tmp: &Path, dest: &Path, expected_sha1: Option<&str>) -> Result<(), String> {
+    let mut last_err = None;
+    for attempt in 0..5 {
+        let _ = fs::remove_file(dest);
+        match fs::rename(tmp, dest) {
+            Ok(()) => return Ok(()),
+            Err(e) => {
+                if let Some(exp) = expected_sha1 {
+                    if sha1_file(dest)
+                        .map(|got| got.eq_ignore_ascii_case(exp))
+                        .unwrap_or(false)
+                    {
+                        let _ = fs::remove_file(tmp);
+                        return Ok(());
+                    }
+                }
+                last_err = Some(e);
+                thread::sleep(Duration::from_millis(50 * (attempt + 1)));
+            }
+        }
+    }
+
+    // Fallback for transient Windows Defender locks / rename restrictions
+    if fs::copy(tmp, dest).is_ok() {
+        let _ = fs::remove_file(tmp);
+        if let Some(exp) = expected_sha1 {
+            if !sha1_file(dest)
+                .map(|got| got.eq_ignore_ascii_case(exp))
+                .unwrap_or(false)
+            {
+                let _ = fs::remove_file(dest);
+                return Err(format!(
+                    "SHA-1 verification failed after copying {}",
+                    dest.display()
+                ));
+            }
+        }
+        return Ok(());
+    }
+
+    let _ = fs::remove_file(tmp);
+    Err(format!(
+        "Failed finalizing {}: {}",
+        dest.display(),
+        last_err
+            .map(|e| e.to_string())
+            .unwrap_or_else(|| "unknown error".to_string())
+    ))
+}
+
 fn download_file_verified(
     http: &Client,
     url: &str,
@@ -209,32 +270,62 @@ fn download_file_verified(
             .map_err(|e| format!("Failed creating directory {}: {e}", parent.display()))?;
     }
 
-    let resp = http
-        .get(url)
-        .send()
-        .map_err(|e| format!("Download failed ({url}): {e}"))?;
-    if !resp.status().is_success() {
-        return Err(format!("Download failed ({url}): HTTP {}", resp.status()));
-    }
-    let bytes = resp
-        .bytes()
-        .map_err(|e| format!("Failed reading response ({url}): {e}"))?;
+    let mut last_err = String::new();
+    for attempt in 0..4 {
+        if attempt > 0 {
+            thread::sleep(Duration::from_millis(250 * (attempt as u64)));
+        }
 
-    if let Some(exp) = expected_sha1 {
-        let got = hex::encode(Sha1::digest(&bytes));
-        if !got.eq_ignore_ascii_case(exp) {
-            return Err(format!(
-                "SHA-1 mismatch for {} (expected {exp}, got {got})",
-                dest.display()
-            ));
+        let resp = match http.get(url).send() {
+            Ok(r) => r,
+            Err(e) => {
+                last_err = format!("Download failed ({url}): {e}");
+                continue;
+            }
+        };
+        if !resp.status().is_success() {
+            let status = resp.status();
+            last_err = format!("Download failed ({url}): HTTP {status}");
+            if status.is_client_error() && status.as_u16() != 408 && status.as_u16() != 429 {
+                break;
+            }
+            continue;
+        }
+        let bytes = match resp.bytes() {
+            Ok(b) => b,
+            Err(e) => {
+                last_err = format!("Failed reading response ({url}): {e}");
+                continue;
+            }
+        };
+
+        if let Some(exp) = expected_sha1 {
+            let got = hex::encode(Sha1::digest(&bytes));
+            if !got.eq_ignore_ascii_case(exp) {
+                last_err = format!(
+                    "SHA-1 mismatch for {} (expected {exp}, got {got})",
+                    dest.display()
+                );
+                continue;
+            }
+        }
+
+        let tmp = unique_tmp_path(dest);
+        if let Err(e) = fs::write(&tmp, &bytes) {
+            let _ = fs::remove_file(&tmp);
+            last_err = format!("Failed writing {}: {e}", tmp.display());
+            continue;
+        }
+        match finalize_temp_file(&tmp, dest, expected_sha1) {
+            Ok(()) => return Ok(()),
+            Err(e) => {
+                last_err = e;
+                continue;
+            }
         }
     }
 
-    let tmp = dest.with_extension("tmp");
-    fs::write(&tmp, &bytes).map_err(|e| format!("Failed writing {}: {e}", tmp.display()))?;
-    let _ = fs::remove_file(dest);
-    fs::rename(&tmp, dest).map_err(|e| format!("Failed finalizing {}: {e}", dest.display()))?;
-    Ok(())
+    Err(last_err)
 }
 
 fn rule_allows_windows(rules: &Option<Vec<LibraryRule>>) -> bool {
@@ -576,9 +667,13 @@ pub fn prepare_runtime(progress: &dyn Fn(&str, &str, f32)) -> Result<PreparedRun
     .map_err(|e| format!("Invalid asset index JSON: {e}"))?;
 
     let objects_dir = assets_dir.join("objects");
+    let mut seen_hashes: HashSet<String> = HashSet::new();
     let mut missing_assets: Vec<(String, u64)> = Vec::new();
     for obj in asset_index.objects.values() {
         if obj.hash.len() < 2 {
+            continue;
+        }
+        if !seen_hashes.insert(obj.hash.clone()) {
             continue;
         }
         let prefix = &obj.hash[..2];

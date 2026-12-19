@@ -299,8 +299,8 @@ impl AstralLoaderApp {
         visuals.widgets.active.bg_fill = Color32::TRANSPARENT;
         visuals.widgets.active.bg_stroke = Stroke::NONE;
         visuals.selection.bg_fill = with_alpha(ACCENT_LEFT, 0.32);
-        visuals.selection.stroke = Stroke::new(1.0, ACCENT_LEFT);
-        visuals.text_cursor.stroke = Stroke::new(1.5, TEXT_ON);
+        visuals.selection.stroke = Stroke::new(1.0_f32, ACCENT_LEFT);
+        visuals.text_cursor.stroke = Stroke::new(1.5_f32, TEXT_ON);
         cc.egui_ctx.set_visuals(visuals);
 
         let (tx, rx) = mpsc::channel();
@@ -489,6 +489,10 @@ impl AstralLoaderApp {
                     self.status_is_error = false;
                 }
                 WorkerEvent::LaunchError(err) => {
+                    let _ = std::fs::write(
+                        launcher::loader_data_dir().join("last_error.log"),
+                        &err,
+                    );
                     self.busy = false;
                     self.launching = false;
                     self.client_running = false;
@@ -841,12 +845,12 @@ impl AstralLoaderApp {
                 Pos2::new(rect.left() + 1.0, hdr_rect.bottom()),
                 Pos2::new(rect.right() - 1.0, hdr_rect.bottom()),
             ],
-            Stroke::new(1.0, with_alpha(GROUP_BORDER, alpha)),
+            Stroke::new(1.0_f32, with_alpha(GROUP_BORDER, alpha)),
         );
         painter.rect_stroke(
             rect,
             r_all,
-            Stroke::new(1.0, with_alpha(GROUP_BORDER, alpha)),
+            Stroke::new(1.0_f32, with_alpha(GROUP_BORDER, alpha)),
             StrokeKind::Inside,
         );
 
@@ -1731,12 +1735,12 @@ impl eframe::App for AstralLoaderApp {
                             content_ui.painter().rect_stroke(
                                 panel,
                                 panel_r,
-                                Stroke::new(1.0, with_alpha(GROUP_BORDER, content_alpha)),
+                                Stroke::new(1.0_f32, with_alpha(GROUP_BORDER, content_alpha)),
                                 StrokeKind::Inside,
                             );
 
                             let divider_stroke =
-                                Stroke::new(1.0, with_alpha(GROUP_BORDER, content_alpha));
+                                Stroke::new(1.0_f32, with_alpha(GROUP_BORDER, content_alpha));
 
                             // Row 1: Joined 2-column strip (Version | Build)
                             let mid_x = panel.center().x.round();
@@ -1949,18 +1953,42 @@ impl eframe::App for AstralLoaderApp {
 
                             // Subscription summary text (or error if launch failed)
                             content_ui.add_space(12.0);
-                            let (sub_rect, _) = content_ui.allocate_exact_size(
+                            let has_err = self.status_is_error && !self.status_text.is_empty();
+                            let (sub_rect, sub_resp) = content_ui.allocate_exact_size(
                                 Vec2::new(content_ui.available_width().round().max(0.0), 20.0),
-                                Sense::hover(),
+                                if has_err { Sense::click() } else { Sense::hover() },
                             );
-                            if self.status_is_error && !self.status_text.is_empty() {
-                                content_ui.painter().text(
-                                    snap_pos(sub_rect.center()),
-                                    Align2::CENTER_CENTER,
-                                    &self.status_text,
-                                    font_regular(13.0),
-                                    with_alpha(STATUS_ERR, content_alpha),
+                            if has_err {
+                                let mut job = egui::text::LayoutJob::single_section(
+                                    self.status_text.clone(),
+                                    egui::TextFormat {
+                                        font_id: font_regular(12.5),
+                                        color: with_alpha(STATUS_ERR, content_alpha),
+                                        ..Default::default()
+                                    },
                                 );
+                                job.wrap = egui::text::TextWrapping {
+                                    max_width: (sub_rect.width() - 8.0).max(40.0),
+                                    max_rows: 1,
+                                    break_anywhere: true,
+                                    overflow_character: Some('…'),
+                                };
+                                let galley = content_ui.painter().layout_job(job);
+                                content_ui.painter().galley(
+                                    snap_pos(Pos2::new(
+                                        sub_rect.center().x - galley.size().x * 0.5,
+                                        sub_rect.center().y - galley.size().y * 0.5,
+                                    )),
+                                    galley,
+                                    Color32::WHITE,
+                                );
+                                if sub_resp.clicked() {
+                                    ctx.copy_text(self.status_text.clone());
+                                }
+                                sub_resp.on_hover_text(format!(
+                                    "{}\n\n(Click to copy)",
+                                    self.status_text
+                                ));
                             } else {
                                 let mut job = egui::text::LayoutJob::default();
                                 let muted_fmt = egui::TextFormat {
