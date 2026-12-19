@@ -172,7 +172,7 @@ fn resolve_startup_config() -> (String, String, Option<String>) {
                 .filter(|s| !s.trim().is_empty())
                 .map(str::to_string)
         })
-        .unwrap_or_else(|| "http://127.0.0.1:8787".to_string());
+        .unwrap_or_else(|| "https://golden-enhanced-empirical-caution.trycloudflare.com".to_string());
     let pinned_pubkey = std::env::var("ASTRAL_PUBKEY_HEX")
         .ok()
         .filter(|s| !s.trim().is_empty())
@@ -1515,7 +1515,7 @@ impl eframe::App for AstralLoaderApp {
                             "in_url",
                             "Backend URL",
                             &mut url_val,
-                            "http://127.0.0.1:8787",
+                            "https://golden-enhanced-empirical-caution.trycloudflare.com",
                             false,
                             false,
                             content_alpha,
