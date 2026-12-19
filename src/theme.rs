@@ -7,7 +7,7 @@ use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 // ---------------------------------------------------------------------------
-// Astral ClickGUI + HUD Design Tokens (1:1 with ClickGuiScreen.java & HUD)
+// Astral Web Portal Design Tokens (1:1 with Astral-Backend/web/index.html)
 // ---------------------------------------------------------------------------
 pub const SHELL_BG: Color32 = Color32::from_rgb(0x18, 0x19, 0x21);
 pub const GROUP_BG: Color32 = Color32::from_rgb(0x1F, 0x21, 0x2B);
@@ -18,21 +18,22 @@ pub const GROUP_BORDER: Color32 = Color32::from_rgb(0x2A, 0x2D, 0x3B);
 
 pub const TEXT_ON: Color32 = Color32::from_rgb(0xF1, 0xF3, 0xF9);
 pub const TEXT_LABEL: Color32 = Color32::from_rgb(0xC6, 0xCA, 0xD8);
-pub const TEXT_OFF: Color32 = Color32::from_rgb(0x7D, 0x82, 0x96);
-pub const TEXT_MUTED: Color32 = Color32::from_rgb(0x5E, 0x62, 0x75);
+pub const TEXT_OFF: Color32 = Color32::from_rgb(0x93, 0x99, 0xB2);
+pub const TEXT_MUTED: Color32 = Color32::from_rgb(0x93, 0x99, 0xB2);
 
-// Iconic Astral Sky-Blue -> Coral-Salmon Gradient (from ClickGUI & HUD)
-pub const ACCENT_LEFT: Color32 = Color32::from_rgb(0x75, 0xA9, 0xF9);
-pub const ACCENT_RIGHT: Color32 = Color32::from_rgb(0xF5, 0x7E, 0x6B);
+// Astral Amber-Gold -> Rose-Magenta Gradient (matches web portal --accent-grad)
+pub const ACCENT_LEFT: Color32 = Color32::from_rgb(0xE3, 0xA2, 0x5D);
+pub const ACCENT_RIGHT: Color32 = Color32::from_rgb(0xCF, 0x69, 0x93);
 
 // Semantic Status Colors
 pub const STATUS_OK: Color32 = Color32::from_rgb(0x4D, 0xC0, 0x7D);
 pub const STATUS_ERR: Color32 = Color32::from_rgb(0xE8, 0x6B, 0x6B);
 
-// Geometry Constants (tight, disciplined radii)
-pub const WIN_RADIUS: f32 = 8.0;
-pub const GROUP_RADIUS: f32 = 6.0;
-pub const CTRL_RADIUS: f32 = 5.0;
+// Geometry Constants (matches web portal --r-shell / --r-group / --r-btn / --r-ctrl)
+pub const WIN_RADIUS: f32 = 10.0;
+pub const GROUP_RADIUS: f32 = 8.0;
+pub const BTN_RADIUS: f32 = 8.0;
+pub const CTRL_RADIUS: f32 = 7.0;
 pub const BANNER_H: f32 = 44.0;
 
 // Exact 5-point banner stars from ClickGuiScreen.java: {normX, normY, radius, rotRad, alpha}
@@ -48,33 +49,49 @@ const BANNER_STARS: [[f32; 5]; 8] = [
 ];
 
 // ---------------------------------------------------------------------------
-// Fonts (SF-UI-Display Regular & Bold embedded in binary)
+// Fonts (Windows Segoe UI Regular / Semibold / Bold matching Astral web portal)
 // ---------------------------------------------------------------------------
+fn load_windows_font(filename: &str) -> Option<FontData> {
+    let windir = std::env::var_os("WINDIR").unwrap_or_else(|| "C:\\Windows".into());
+    let path = std::path::PathBuf::from(windir).join("Fonts").join(filename);
+    std::fs::read(path).ok().map(FontData::from_owned)
+}
+
 pub fn install_fonts(ctx: &egui::Context) {
     let mut fonts = FontDefinitions::default();
 
-    fonts.font_data.insert(
-        "sf_regular".to_owned(),
-        Arc::new(FontData::from_static(include_bytes!(
-            "../assets/fonts/SF-UI-Display-Regular.ttf"
-        ))),
-    );
-    fonts.font_data.insert(
-        "sf_bold".to_owned(),
-        Arc::new(FontData::from_static(include_bytes!(
-            "../assets/fonts/SF-UI-Display-Bold.ttf"
-        ))),
-    );
+    let regular_data = load_windows_font("segoeui.ttf").unwrap_or_else(|| {
+        FontData::from_static(include_bytes!("../assets/fonts/SF-UI-Display-Regular.ttf"))
+    });
+    let bold_data = load_windows_font("segoeuib.ttf").unwrap_or_else(|| {
+        FontData::from_static(include_bytes!("../assets/fonts/SF-UI-Display-Bold.ttf"))
+    });
+    let semibold_data = load_windows_font("seguisb.ttf").unwrap_or_else(|| bold_data.clone());
+
+    fonts
+        .font_data
+        .insert("ui_regular".to_owned(), Arc::new(regular_data));
+    fonts
+        .font_data
+        .insert("ui_semibold".to_owned(), Arc::new(semibold_data));
+    fonts
+        .font_data
+        .insert("ui_bold".to_owned(), Arc::new(bold_data));
 
     fonts
         .families
         .entry(FontFamily::Proportional)
         .or_default()
-        .insert(0, "sf_regular".to_owned());
+        .insert(0, "ui_regular".to_owned());
+
+    fonts.families.insert(
+        FontFamily::Name("semibold".into()),
+        vec!["ui_semibold".to_owned(), "ui_regular".to_owned()],
+    );
 
     fonts.families.insert(
         FontFamily::Name("bold".into()),
-        vec!["sf_bold".to_owned(), "sf_regular".to_owned()],
+        vec!["ui_bold".to_owned(), "ui_regular".to_owned()],
     );
 
     ctx.set_fonts(fonts);
@@ -82,6 +99,10 @@ pub fn install_fonts(ctx: &egui::Context) {
 
 pub fn font_regular(size: f32) -> FontId {
     FontId::new(size, FontFamily::Proportional)
+}
+
+pub fn font_semibold(size: f32) -> FontId {
+    FontId::new(size, FontFamily::Name("semibold".into()))
 }
 
 pub fn font_bold(size: f32) -> FontId {

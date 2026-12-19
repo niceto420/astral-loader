@@ -91,6 +91,8 @@ pub fn compile_time_pinned_pubkey() -> Option<&'static str> {
 pub struct EmbeddedConfig {
     pub backend_url: Option<String>,
     pub pinned_pubkey: Option<String>,
+    #[serde(default)]
+    pub loader_token: Option<String>,
 }
 
 /// Reads an optional `ASTRCFG1` JSON overlay stamped onto the tail of `astral-loader.exe`

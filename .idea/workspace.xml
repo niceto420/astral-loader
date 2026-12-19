@@ -1,16 +1,8 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <project version="4">
   <component name="ChangeListManager">
-    <list default="true" id="2d1fb189-3a38-443c-8934-b9053de23cb1" name="Changes" comment="aaa">
-      <change afterPath="$PROJECT_DIR$/assets/fonts/SF-UI-Display-Bold.ttf" afterDir="false" />
-      <change afterPath="$PROJECT_DIR$/assets/fonts/SF-UI-Display-Regular.ttf" afterDir="false" />
-      <change afterPath="$PROJECT_DIR$/assets/icons/minecraft_64x64.rgba" afterDir="false" />
-      <change afterPath="$PROJECT_DIR$/src/theme.rs" afterDir="false" />
+    <list default="true" id="2d1fb189-3a38-443c-8934-b9053de23cb1" name="Changes" comment="bleeeh">
       <change beforePath="$PROJECT_DIR$/.idea/workspace.xml" beforeDir="false" afterPath="$PROJECT_DIR$/.idea/workspace.xml" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/Cargo.toml" beforeDir="false" afterPath="$PROJECT_DIR$/Cargo.toml" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/api.rs" beforeDir="false" afterPath="$PROJECT_DIR$/src/api.rs" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/launcher.rs" beforeDir="false" afterPath="$PROJECT_DIR$/src/launcher.rs" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/main.rs" beforeDir="false" afterPath="$PROJECT_DIR$/src/main.rs" afterDir="false" />
     </list>
     <option name="SHOW_DIALOG" value="false" />
     <option name="HIGHLIGHT_CONFLICTS" value="true" />
@@ -99,7 +91,15 @@
       <option name="project" value="LOCAL" />
       <updated>1797202447583</updated>
     </task>
-    <option name="localTasksCounter" value="5" />
+    <task id="LOCAL-00005" summary="bleeeh">
+      <option name="closed" value="true" />
+      <created>1797577568988</created>
+      <option name="number" value="00005" />
+      <option name="presentableId" value="LOCAL-00005" />
+      <option name="project" value="LOCAL" />
+      <updated>1797577568989</updated>
+    </task>
+    <option name="localTasksCounter" value="6" />
     <servers />
   </component>
   <component name="TypeScriptGeneratedFilesManager">
@@ -110,6 +110,7 @@
     <MESSAGE value="xxx" />
     <MESSAGE value="a" />
     <MESSAGE value="aaa" />
-    <option name="LAST_COMMIT_MESSAGE" value="aaa" />
+    <MESSAGE value="bleeeh" />
+    <option name="LAST_COMMIT_MESSAGE" value="bleeeh" />
   </component>
 </project>

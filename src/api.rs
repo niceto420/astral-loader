@@ -100,6 +100,15 @@ struct LoginBody<'a> {
     hardware: &'a HardwareProfile,
 }
 
+#[allow(dead_code)]
+#[derive(Debug, Serialize)]
+struct LoaderTokenLoginBody<'a> {
+    loader_token: &'a str,
+    hwid: &'a str,
+    client_version: &'a str,
+    hardware: &'a HardwareProfile,
+}
+
 struct SecureChannel {
     channel_id: String,
     shared_key: [u8; 32],
@@ -362,6 +371,23 @@ impl BackendApi {
         };
         let payload = serde_json::to_value(body).map_err(|e| format!("Serialize error: {e}"))?;
         self.send_encrypted_envelope("login", None, payload)
+    }
+
+    #[allow(dead_code)]
+    pub fn login_with_loader_token(
+        &mut self,
+        loader_token: &str,
+        hwid: &str,
+        hardware: &HardwareProfile,
+    ) -> Result<AuthResponse, String> {
+        let body = LoaderTokenLoginBody {
+            loader_token,
+            hwid,
+            client_version: "1.0.0",
+            hardware,
+        };
+        let payload = serde_json::to_value(body).map_err(|e| format!("Serialize error: {e}"))?;
+        self.send_encrypted_envelope("loader_token_login", None, payload)
     }
 
     pub fn fetch_manifest(&self, access_token: &str) -> Result<Option<LoaderManifest>, String> {

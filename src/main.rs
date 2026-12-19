@@ -19,20 +19,20 @@ use std::sync::mpsc::{self, Receiver};
 use std::thread;
 use std::time::{Duration, Instant};
 use theme::{
-    approach, build_app_icon, font_bold, font_regular, format_license_time_left, in_out_cubic,
-    lerp_color, paint_banner_stars, paint_flow_logo, paint_h_gradient_rect, paint_icon_close,
-    paint_icon_eye, paint_icon_minimize, paint_icon_play, paint_icon_sliders,
-    paint_minecraft_icon, snap_pos, with_alpha, ACCENT_LEFT, ACCENT_RIGHT, BANNER_H, CTRL_BG,
-    CTRL_HOVER, CTRL_RADIUS, GROUP_BG, GROUP_BORDER, GROUP_HDR_BG, GROUP_RADIUS, SHELL_BG,
+    approach, build_app_icon, font_bold, font_regular, font_semibold, format_license_time_left,
+    in_out_cubic, lerp_color, paint_banner_stars, paint_flow_logo, paint_h_gradient_rect,
+    paint_icon_close, paint_icon_eye, paint_icon_minimize, paint_icon_play, paint_icon_sliders,
+    paint_minecraft_icon, snap_pos, with_alpha, ACCENT_LEFT, ACCENT_RIGHT, BANNER_H, BTN_RADIUS,
+    CTRL_BG, CTRL_HOVER, CTRL_RADIUS, GROUP_BG, GROUP_BORDER, GROUP_HDR_BG, GROUP_RADIUS, SHELL_BG,
     STATUS_ERR, TEXT_LABEL, TEXT_MUTED, TEXT_OFF, TEXT_ON, WIN_RADIUS,
 };
 
 const WIN_W: f32 = 424.0;
-const LOGIN_MSG_SLOT_H: f32 = 52.0;
-const WIN_H_LOGIN: f32 = 356.0;
-const WIN_H_CONFIG: f32 = 246.0;
-const WIN_H_DASHBOARD: f32 = 412.0;
-const CLIENT_VERSION: &str = "26.4";
+const LOGIN_MSG_SLOT_H: f32 = 35.0;
+const WIN_H_LOGIN: f32 = 351.0;
+const WIN_H_CONFIG: f32 = 257.0;
+const WIN_H_DASHBOARD: f32 = 416.0;
+const CLIENT_VERSION: &str = "26.4.1";
 const OPEN_DURATION: f32 = 0.18;
 const VIEW_TRANSITION_DURATION: f32 = 0.28;
 const PROGRESS_ANIM_DURATION: f32 = 0.45;
@@ -44,6 +44,182 @@ enum ActiveView {
     Dashboard,
     Launching,
     Config,
+}
+
+#[cfg(not(debug_assertions))]
+#[cfg(windows)]
+fn show_error_dialog(title: &str, message: &str) {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        MessageBoxW, MB_ICONERROR, MB_OK, MB_SETFOREGROUND, MB_TOPMOST,
+    };
+    let title_w: Vec<u16> = title.encode_utf16().chain(std::iter::once(0)).collect();
+    let msg_w: Vec<u16> = message.encode_utf16().chain(std::iter::once(0)).collect();
+    unsafe {
+        MessageBoxW(
+            std::ptr::null_mut(),
+            msg_w.as_ptr(),
+            title_w.as_ptr(),
+            MB_OK | MB_ICONERROR | MB_SETFOREGROUND | MB_TOPMOST,
+        );
+    }
+}
+
+#[cfg(not(debug_assertions))]
+#[cfg(not(windows))]
+fn show_error_dialog(title: &str, message: &str) {
+    eprintln!("[{title}] {message}");
+}
+
+#[cfg(not(debug_assertions))]
+fn ensure_period(s: &str) -> String {
+    let t = s.trim();
+    if t.is_empty() {
+        String::new()
+    } else if t.ends_with('.') || t.ends_with('!') || t.ends_with('?') {
+        t.to_string()
+    } else {
+        format!("{t}.")
+    }
+}
+
+#[cfg(not(debug_assertions))]
+fn strip_prefix_ci<'a>(s: &'a str, prefix: &str) -> Option<&'a str> {
+    if s.len() >= prefix.len() && s[..prefix.len()].eq_ignore_ascii_case(prefix) {
+        Some(s[prefix.len()..].trim())
+    } else {
+        None
+    }
+}
+
+#[cfg(not(debug_assertions))]
+fn format_auth_error_dialog(raw: &str) -> (&'static str, String) {
+    let trimmed = raw.trim();
+    let lower = trimmed.to_ascii_lowercase();
+
+    let body = if lower.contains("hwid mismatch") {
+        "Hardware ID mismatch.\n\nContact support to request an HWID reset.".to_string()
+    } else if lower.contains("hardware is blacklisted") {
+        "Your hardware has been blacklisted.\n\nContact support if you believe this is a mistake."
+            .to_string()
+    } else if lower.contains("concurrent login") {
+        "Your account has been locked for security review.\nReason: Concurrent login from another device.\n\nContact support if you believe this is a mistake."
+            .to_string()
+    } else if lower.contains("account locked") {
+        let reason = strip_prefix_ci(trimmed, "account locked for security review:")
+            .or_else(|| strip_prefix_ci(trimmed, "account locked:"))
+            .filter(|r| !r.is_empty());
+        match reason {
+            Some(r) => format!(
+                "Your account has been locked for security review.\nReason: {}\n\nContact support if you believe this is a mistake.",
+                ensure_period(r)
+            ),
+            None => "Your account has been locked for security review.\n\nContact support for assistance."
+                .to_string(),
+        }
+    } else if lower.contains("account banned") || lower.contains("banned") {
+        let reason = strip_prefix_ci(trimmed, "account banned:")
+            .or_else(|| strip_prefix_ci(trimmed, "banned:"))
+            .filter(|r| !r.is_empty());
+        match reason {
+            Some(r) => format!(
+                "Your account has been banned.\nReason: {}\n\nContact support if you believe this is a mistake.",
+                ensure_period(r)
+            ),
+            None => "Your account has been banned.\n\nContact support if you believe this is a mistake."
+                .to_string(),
+        }
+    } else if lower.contains("subscription has expired") || lower.contains("expired") {
+        "Your subscription has expired.\n\nRenew or redeem a new license key on astral.cc."
+            .to_string()
+    } else if lower.contains("no active license") {
+        "You don't have an active subscription.\n\nPurchase or redeem a license key on astral.cc."
+            .to_string()
+    } else if lower.contains("loader token") || lower.contains("revoked") {
+        "This loader session is no longer valid.\n\nPlease re-download the loader from astral.cc."
+            .to_string()
+    } else if lower.contains("maintenance") {
+        "Astral is currently under maintenance.\n\nPlease try again later.".to_string()
+    } else if lower.contains("outdated") {
+        "This loader version is outdated.\n\nPlease re-download the loader from astral.cc."
+            .to_string()
+    } else if lower.contains("error sending request")
+        || lower.contains("connection")
+        || lower.contains("timed out")
+        || lower.contains("dns")
+    {
+        "Could not connect to the Astral servers.\n\nCheck your internet connection and try again."
+            .to_string()
+    } else {
+        ensure_period(trimmed)
+    };
+
+    ("astral", body)
+}
+
+fn resolve_startup_config() -> (String, String, Option<String>) {
+    let embedded = security::read_embedded_config();
+    let backend_url = std::env::var("ASTRAL_BACKEND_URL")
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+        .or_else(|| {
+            embedded
+                .as_ref()
+                .and_then(|c| c.backend_url.clone())
+                .filter(|s| !s.trim().is_empty())
+        })
+        .or_else(|| {
+            option_env!("ASTRAL_BACKEND_URL")
+                .filter(|s| !s.trim().is_empty())
+                .map(str::to_string)
+        })
+        .unwrap_or_else(|| "http://127.0.0.1:8787".to_string());
+    let pinned_pubkey = std::env::var("ASTRAL_PUBKEY_HEX")
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+        .or_else(|| {
+            embedded
+                .as_ref()
+                .and_then(|c| c.pinned_pubkey.clone())
+                .filter(|s| !s.trim().is_empty())
+        })
+        .or_else(|| security::compile_time_pinned_pubkey().map(str::to_string))
+        .unwrap_or_default();
+    let loader_token = std::env::var("ASTRAL_LOADER_TOKEN")
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+        .or_else(|| {
+            embedded
+                .as_ref()
+                .and_then(|c| c.loader_token.clone())
+                .filter(|s| !s.trim().is_empty())
+        });
+    (backend_url, pinned_pubkey, loader_token)
+}
+
+#[cfg(not(debug_assertions))]
+fn perform_silent_auto_login(
+    backend_url: &str,
+    pinned_pubkey: &str,
+    mut token: String,
+) -> Result<(HardwareSnapshot, AuthResponse), String> {
+    let hw = hwid::collect_hardware();
+    let env_flags = security::scan_environment_flags();
+    if env_flags != 0 {
+        if let Ok(api) = BackendApi::new(backend_url, Some(pinned_pubkey)) {
+            api.report_tamper(None, Some(&hw.composite_hwid), env_flags);
+        }
+        zeroize::Zeroize::zeroize(&mut token);
+        return Err("Unable to sign in right now".to_string());
+    }
+
+    let result = (|| -> Result<AuthResponse, String> {
+        let mut api = BackendApi::new(backend_url, Some(pinned_pubkey))?;
+        api.ensure_secure_channel()?;
+        api.login_with_loader_token(&token, &hw.composite_hwid, &hw.profile)
+    })();
+    zeroize::Zeroize::zeroize(&mut token);
+
+    result.map(|auth| (hw, auth))
 }
 
 enum WorkerEvent {
@@ -101,7 +277,12 @@ struct AstralLoaderApp {
 }
 
 impl AstralLoaderApp {
-    fn new(cc: &eframe::CreationContext<'_>) -> Self {
+    fn new(
+        cc: &eframe::CreationContext<'_>,
+        default_backend: String,
+        pinned_pubkey: String,
+        pre_auth: Option<(HardwareSnapshot, AuthResponse)>,
+    ) -> Self {
         theme::install_fonts(&cc.egui_ctx);
 
         let mut visuals = egui::Visuals::dark();
@@ -121,43 +302,22 @@ impl AstralLoaderApp {
         cc.egui_ctx.set_visuals(visuals);
 
         let (tx, rx) = mpsc::channel();
-        let hw_tx = tx.clone();
-        let ctx_clone = cc.egui_ctx.clone();
-        thread::spawn(move || {
-            let snap = hwid::collect_hardware();
-            let _ = hw_tx.send(WorkerEvent::HardwareReady(snap));
-            ctx_clone.request_repaint();
-        });
+        let (initial_hw, initial_session) = match pre_auth {
+            Some((hw, session)) => (Some(hw), Some(session)),
+            None => {
+                let hw_tx = tx.clone();
+                let ctx_clone = cc.egui_ctx.clone();
+                thread::spawn(move || {
+                    let snap = hwid::collect_hardware();
+                    let _ = hw_tx.send(WorkerEvent::HardwareReady(snap));
+                    ctx_clone.request_repaint();
+                });
+                (None, None)
+            }
+        };
 
-        let embedded = security::read_embedded_config();
-        let default_backend = std::env::var("ASTRAL_BACKEND_URL")
-            .ok()
-            .filter(|s| !s.trim().is_empty())
-            .or_else(|| {
-                embedded
-                    .as_ref()
-                    .and_then(|c| c.backend_url.clone())
-                    .filter(|s| !s.trim().is_empty())
-            })
-            .or_else(|| {
-                option_env!("ASTRAL_BACKEND_URL")
-                    .filter(|s| !s.trim().is_empty())
-                    .map(str::to_string)
-            })
-            .unwrap_or_else(|| "http://127.0.0.1:8787".to_string());
         let default_dir = std::env::var("ASTRAL_CLIENT_DIR")
             .unwrap_or_else(|_| r"D:\JAVA-Projects\Astral".to_string());
-        let pinned_pubkey = std::env::var("ASTRAL_PUBKEY_HEX")
-            .ok()
-            .filter(|s| !s.trim().is_empty())
-            .or_else(|| {
-                embedded
-                    .as_ref()
-                    .and_then(|c| c.pinned_pubkey.clone())
-                    .filter(|s| !s.trim().is_empty())
-            })
-            .or_else(|| security::compile_time_pinned_pubkey().map(str::to_string))
-            .unwrap_or_default();
 
         // Spawn continuous anti-debug / anti-dump watchdog thread (hidden from debuggers)
         let guard_url = default_backend.clone();
@@ -177,6 +337,7 @@ impl AstralLoaderApp {
 
         let prefs = launcher::load_launch_prefs();
         let now = Instant::now();
+        let start_on_dashboard = initial_session.is_some();
         Self {
             username: String::new(),
             password: String::new(),
@@ -188,8 +349,8 @@ impl AstralLoaderApp {
             jvm_args: prefs.jvm_args,
             browsing_dir: false,
             show_settings: false,
-            hw: None,
-            session: None,
+            hw: initial_hw,
+            session: initial_session,
             busy: false,
             launching: false,
             client_running: false,
@@ -200,16 +361,28 @@ impl AstralLoaderApp {
             launch_progress_anim: 1.0,
             ready_since: None,
             mc_hwnd: None,
-            status_text: "Starting up...".to_string(),
+            status_text: if start_on_dashboard {
+                "Ready".to_string()
+            } else {
+                "Starting up...".to_string()
+            },
             status_is_error: false,
             start_instant: now,
             last_frame: now,
             open_raw: 0.0,
             closing: false,
-            current_view: ActiveView::Login,
+            current_view: if start_on_dashboard {
+                ActiveView::Dashboard
+            } else {
+                ActiveView::Login
+            },
             view_anim: 1.0,
             view_slide_dir: 1.0,
-            last_viewport_h: WIN_H_LOGIN,
+            last_viewport_h: if start_on_dashboard {
+                WIN_H_DASHBOARD
+            } else {
+                WIN_H_LOGIN
+            },
             anims: HashMap::new(),
             rx,
             tx,
@@ -621,7 +794,7 @@ impl AstralLoaderApp {
         alpha: f32,
     ) -> Rect {
         let rect = Rect::from_min_max(snap_pos(rect.min), snap_pos(rect.max));
-        let hdr_h = 32.0;
+        let hdr_h = 36.0;
         let r_all = CornerRadius::same(GROUP_RADIUS as u8);
         let r_top = CornerRadius {
             nw: GROUP_RADIUS as u8,
@@ -633,12 +806,25 @@ impl AstralLoaderApp {
         painter.rect_filled(rect, r_all, with_alpha(GROUP_BG, alpha));
         let hdr_rect = Rect::from_min_size(rect.min, Vec2::new(rect.width(), hdr_h));
         painter.rect_filled(hdr_rect, r_top, with_alpha(GROUP_HDR_BG, alpha));
+        painter.line_segment(
+            [
+                Pos2::new(rect.left() + 1.0, hdr_rect.bottom()),
+                Pos2::new(rect.right() - 1.0, hdr_rect.bottom()),
+            ],
+            Stroke::new(1.0, with_alpha(GROUP_BORDER, alpha)),
+        );
+        painter.rect_stroke(
+            rect,
+            r_all,
+            Stroke::new(1.0, with_alpha(GROUP_BORDER, alpha)),
+            StrokeKind::Inside,
+        );
 
         painter.text(
             snap_pos(Pos2::new(hdr_rect.left() + 14.0, hdr_rect.center().y)),
             Align2::LEFT_CENTER,
             title,
-            font_bold(13.0),
+            font_bold(14.5),
             with_alpha(TEXT_ON, alpha),
         );
 
@@ -647,7 +833,7 @@ impl AstralLoaderApp {
                 snap_pos(Pos2::new(hdr_rect.right() - 14.0, hdr_rect.center().y)),
                 Align2::RIGHT_CENTER,
                 tag,
-                font_regular(12.0),
+                font_regular(13.0),
                 with_alpha(TEXT_OFF, alpha),
             );
         }
@@ -674,13 +860,13 @@ impl AstralLoaderApp {
     ) -> egui::Response {
         ui.label(
             RichText::new(label)
-                .font(font_regular(12.5))
+                .font(font_regular(13.0))
                 .color(with_alpha(TEXT_LABEL, alpha)),
         );
-        ui.add_space(5.0);
+        ui.add_space(6.0);
 
         let full_w = ui.available_width().round();
-        let height = if show_eye || key == "in_user" { 36.0 } else { 32.0 };
+        let height = 38.0;
         let (raw_rect, _) = ui.allocate_exact_size(Vec2::new(full_w, height), Sense::hover());
         let rect = Rect::from_min_max(snap_pos(raw_rect.min), snap_pos(raw_rect.max));
 
@@ -723,7 +909,7 @@ impl AstralLoaderApp {
             .text_color(with_alpha(TEXT_ON, alpha))
             .hint_text(
                 RichText::new(hint)
-                    .font(font_regular(13.0))
+                    .font(font_regular(13.5))
                     .color(with_alpha(TEXT_MUTED, alpha)),
             )
             .vertical_align(egui::Align::Center)
@@ -820,7 +1006,7 @@ impl AstralLoaderApp {
         let (hov_t, anim_h) = self.anim(key, if hovered { 1.0 } else { 0.0 }, 15.0, dt);
         *needs_repaint |= anim_h;
 
-        let radii = CornerRadius::same(CTRL_RADIUS as u8);
+        let radii = CornerRadius::same(BTN_RADIUS as u8);
         let draw_rect = if pressed {
             rect.translate(Vec2::new(0.0, 1.0))
         } else {
@@ -863,9 +1049,9 @@ impl AstralLoaderApp {
         };
 
         let btn_font = if enabled {
-            font_bold(13.5)
+            font_semibold(14.0)
         } else {
-            font_regular(13.5)
+            font_regular(14.0)
         };
 
         if show_play {
@@ -947,7 +1133,7 @@ impl AstralLoaderApp {
             .text_color(with_alpha(TEXT_ON, alpha))
             .hint_text(
                 RichText::new(hint)
-                    .font(font_regular(13.0))
+                    .font(font_regular(13.5))
                     .color(with_alpha(TEXT_MUTED, alpha)),
             )
             .vertical_align(egui::Align::Center)
@@ -1006,12 +1192,12 @@ impl AstralLoaderApp {
             TEXT_MUTED
         };
         ui.painter()
-            .rect_filled(rect, CornerRadius::same(4), with_alpha(bg, alpha));
+            .rect_filled(rect, CornerRadius::same(6), with_alpha(bg, alpha));
         ui.painter().text(
             snap_pos(rect.center()),
             Align2::CENTER_CENTER,
             label,
-            font_regular(13.0),
+            font_semibold(13.0),
             with_alpha(text_col, alpha),
         );
         resp
@@ -1077,7 +1263,7 @@ impl eframe::App for AstralLoaderApp {
                     let err_h = ctx.fonts(|f| {
                         f.layout(
                             self.status_text.clone(),
-                            font_regular(12.0),
+                            font_regular(13.0),
                             STATUS_ERR,
                             inner_w,
                         )
@@ -1085,7 +1271,7 @@ impl eframe::App for AstralLoaderApp {
                         .y
                         .ceil()
                     });
-                    let overflow = (err_h + 22.0 - LOGIN_MSG_SLOT_H).max(0.0);
+                    let overflow = (err_h + 14.0 - LOGIN_MSG_SLOT_H).max(0.0);
                     WIN_H_LOGIN + overflow
                 } else {
                     WIN_H_LOGIN
@@ -1381,7 +1567,7 @@ impl eframe::App for AstralLoaderApp {
                             snap_pos(Pos2::new(cx, mid_y + 12.0)),
                             Align2::CENTER_CENTER,
                             "Minecraft",
-                            font_bold(17.5),
+                            font_bold(18.0),
                             with_alpha(TEXT_ON, content_alpha),
                         );
 
@@ -1444,14 +1630,14 @@ impl eframe::App for AstralLoaderApp {
                             snap_pos(Pos2::new(cx, stage_y)),
                             Align2::CENTER_CENTER,
                             &self.launch_stage_title,
-                            font_bold(13.5),
+                            font_semibold(14.0),
                             with_alpha(TEXT_ON, content_alpha),
                         );
                         painter.text(
                             snap_pos(Pos2::new(cx, stage_y + 20.0)),
                             Align2::CENTER_CENTER,
                             &self.launch_stage_detail,
-                            font_regular(12.5),
+                            font_regular(13.0),
                             with_alpha(TEXT_OFF, content_alpha),
                         );
                     }
@@ -1524,7 +1710,7 @@ impl eframe::App for AstralLoaderApp {
                             let meta_bot_y = (panel.top() + meta_h).round();
                             let meta_cy = (panel.top() + meta_h * 0.5).round();
 
-                            // Left cell: Version -> 26.4
+                            // Left cell: Version -> 26.4.1
                             content_ui.painter().text(
                                 snap_pos(Pos2::new(panel.left() + 12.0, meta_cy)),
                                 Align2::LEFT_CENTER,
@@ -1536,7 +1722,7 @@ impl eframe::App for AstralLoaderApp {
                                 snap_pos(Pos2::new(mid_x - 12.0, meta_cy)),
                                 Align2::RIGHT_CENTER,
                                 CLIENT_VERSION,
-                                font_bold(13.0),
+                                font_semibold(13.0),
                                 with_alpha(TEXT_ON, content_alpha),
                             );
 
@@ -1561,7 +1747,7 @@ impl eframe::App for AstralLoaderApp {
                                 snap_pos(Pos2::new(panel.right() - 12.0, meta_cy)),
                                 Align2::RIGHT_CENTER,
                                 &role_label,
-                                font_bold(13.0),
+                                font_semibold(13.0),
                                 with_alpha(TEXT_ON, content_alpha),
                             );
 
@@ -1853,12 +2039,12 @@ impl eframe::App for AstralLoaderApp {
                             self.trigger_login(ctx);
                         }
 
-                        // Reserved message slot between Password and Continue (no jump for 1–2 line errors)
+                        // Reserved message slot between Password and Continue (matches header-to-input spacing)
                         let inner_w = content_ui.available_width().round();
                         let err_galley = if self.status_is_error && !self.status_text.is_empty() {
                             Some(content_ui.painter().layout(
                                 self.status_text.clone(),
-                                font_regular(12.0),
+                                font_regular(13.0),
                                 with_alpha(STATUS_ERR, content_alpha),
                                 inner_w,
                             ))
@@ -1867,7 +2053,7 @@ impl eframe::App for AstralLoaderApp {
                         };
                         let slot_h = err_galley
                             .as_ref()
-                            .map(|g| (g.size().y.ceil() + 22.0).max(LOGIN_MSG_SLOT_H))
+                            .map(|g| (g.size().y.ceil() + 14.0).max(LOGIN_MSG_SLOT_H))
                             .unwrap_or(LOGIN_MSG_SLOT_H);
                         let (msg_rect, _) = content_ui
                             .allocate_exact_size(Vec2::new(inner_w, slot_h), Sense::hover());
@@ -1913,9 +2099,45 @@ impl eframe::App for AstralLoaderApp {
 }
 
 fn main() -> eframe::Result<()> {
+    let (backend_url, pinned_pubkey, loader_token) = resolve_startup_config();
+
+    // Debug (developer) builds always require manual Sign in;
+    // Release (user) builds authenticate silently before opening any window
+    // and open directly on the Dashboard (or show a native error MessageBox and exit).
+    #[cfg(debug_assertions)]
+    let pre_auth: Option<(HardwareSnapshot, AuthResponse)> = {
+        let _ = loader_token;
+        None
+    };
+
+    #[cfg(not(debug_assertions))]
+    let pre_auth: Option<(HardwareSnapshot, AuthResponse)> = match loader_token {
+        Some(token) => match perform_silent_auto_login(&backend_url, &pinned_pubkey, token) {
+            Ok(auth) => Some(auth),
+            Err(err) => {
+                let (title, message) = format_auth_error_dialog(&err);
+                show_error_dialog(title, &message);
+                return Ok(());
+            }
+        },
+        None => {
+            show_error_dialog(
+                "astral",
+                "Invalid loader build.\n\nPlease download the loader from your account on astral.cc.",
+            );
+            return Ok(());
+        }
+    };
+
+    let initial_h = if pre_auth.is_some() {
+        WIN_H_DASHBOARD
+    } else {
+        WIN_H_LOGIN
+    };
+
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_inner_size([WIN_W, WIN_H_LOGIN])
+            .with_inner_size([WIN_W, initial_h])
             .with_resizable(false)
             .with_decorations(false)
             .with_transparent(true)
@@ -1927,6 +2149,13 @@ fn main() -> eframe::Result<()> {
     eframe::run_native(
         "astral",
         options,
-        Box::new(|cc| Ok(Box::new(AstralLoaderApp::new(cc)))),
+        Box::new(move |cc| {
+            Ok(Box::new(AstralLoaderApp::new(
+                cc,
+                backend_url,
+                pinned_pubkey,
+                pre_auth,
+            )))
+        }),
     )
 }
