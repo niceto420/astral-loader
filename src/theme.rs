@@ -21,9 +21,9 @@ pub const TEXT_LABEL: Color32 = Color32::from_rgb(0xC6, 0xCA, 0xD8);
 pub const TEXT_OFF: Color32 = Color32::from_rgb(0x93, 0x99, 0xB2);
 pub const TEXT_MUTED: Color32 = Color32::from_rgb(0x93, 0x99, 0xB2);
 
-// Astral Amber-Gold -> Rose-Magenta Gradient (matches web portal --accent-grad)
-pub const ACCENT_LEFT: Color32 = Color32::from_rgb(0xE3, 0xA2, 0x5D);
-pub const ACCENT_RIGHT: Color32 = Color32::from_rgb(0xCF, 0x69, 0x93);
+// Astral Sky-Blue -> Lavender-Violet Gradient (matches web portal --accent-grad)
+pub const ACCENT_LEFT: Color32 = Color32::from_rgb(0x7F, 0xB3, 0xFF);
+pub const ACCENT_RIGHT: Color32 = Color32::from_rgb(0x81, 0x78, 0xEF);
 
 // Semantic Status Colors
 pub const STATUS_OK: Color32 = Color32::from_rgb(0x4D, 0xC0, 0x7D);

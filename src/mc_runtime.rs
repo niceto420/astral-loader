@@ -1,7 +1,6 @@
 use reqwest::blocking::Client;
 use serde::Deserialize;
 use sha1::{Digest as Sha1Digest, Sha1};
-use sha2::Sha256;
 use std::collections::{HashMap, HashSet};
 use std::fs::{self, File};
 use std::io::{self, Read};
@@ -25,9 +24,6 @@ const VIAFABRICPLUS_URL: &str =
 const ADOPTIUM_JRE25_URL: &str =
     "https://api.adoptium.net/v3/binary/latest/25/ga/windows/x64/jre/hotspot/normal/eclipse";
 
-const EMBEDDED_GUARD_DLL: &[u8] = include_bytes!("../assets/guard/astral_guard.dll");
-const EMBEDDED_BOOTSTRAP_JAR: &[u8] = include_bytes!("../assets/guard/astral-bootstrap.jar");
-
 pub struct PreparedRuntime {
     pub java_exe: PathBuf,
     pub classpath: Vec<PathBuf>,
@@ -37,8 +33,6 @@ pub struct PreparedRuntime {
     pub main_class: String,
     pub fabric_jvm_args: Vec<String>,
     pub add_mods: Vec<PathBuf>,
-    pub guard_dll: PathBuf,
-    pub bootstrap_jar: PathBuf,
 }
 
 #[derive(Deserialize)]
@@ -161,20 +155,6 @@ fn build_http_client() -> Result<Client, String> {
 fn sha1_file(path: &Path) -> Option<String> {
     let mut f = File::open(path).ok()?;
     let mut hasher = Sha1::new();
-    let mut buf = [0u8; 16384];
-    loop {
-        let n = f.read(&mut buf).ok()?;
-        if n == 0 {
-            break;
-        }
-        hasher.update(&buf[..n]);
-    }
-    Some(hex::encode(hasher.finalize()))
-}
-
-fn sha256_file(path: &Path) -> Option<String> {
-    let mut f = File::open(path).ok()?;
-    let mut hasher = Sha256::new();
     let mut buf = [0u8; 16384];
     loop {
         let n = f.read(&mut buf).ok()?;
@@ -489,32 +469,13 @@ fn ensure_java25(
         .ok_or_else(|| "Java 25 binary not found after extraction".to_string())
 }
 
-fn ensure_guard_files(runtime_dir: &Path) -> Result<(PathBuf, PathBuf), String> {
-    let guard_dir = runtime_dir.join("guard");
-    fs::create_dir_all(&guard_dir).map_err(|e| format!("Failed creating guard dir: {e}"))?;
-
-    let dll_path = guard_dir.join("astral_guard.dll");
-    let jar_path = guard_dir.join("astral-bootstrap.jar");
-
-    let dll_hash = hex::encode(Sha256::digest(EMBEDDED_GUARD_DLL));
-    if sha256_file(&dll_path).as_deref() != Some(dll_hash.as_str()) {
-        fs::write(&dll_path, EMBEDDED_GUARD_DLL)
-            .map_err(|e| format!("Failed writing astral_guard.dll: {e}"))?;
-    }
-
-    let jar_hash = hex::encode(Sha256::digest(EMBEDDED_BOOTSTRAP_JAR));
-    if sha256_file(&jar_path).as_deref() != Some(jar_hash.as_str()) {
-        fs::write(&jar_path, EMBEDDED_BOOTSTRAP_JAR)
-            .map_err(|e| format!("Failed writing astral-bootstrap.jar: {e}"))?;
-    }
-
-    Ok((dll_path, jar_path))
-}
-
 pub fn prepare_runtime(progress: &dyn Fn(&str, &str, f32)) -> Result<PreparedRuntime, String> {
     let runtime_dir = crate::launcher::loader_data_dir().join("runtime");
     fs::create_dir_all(&runtime_dir)
         .map_err(|e| format!("Failed creating runtime directory: {e}"))?;
+
+    // Actively purge any legacy guard/ folder so zero Astral binaries or JARs remain on disk.
+    let _ = fs::remove_dir_all(runtime_dir.join("guard"));
 
     let http = build_http_client()?;
 
@@ -751,10 +712,6 @@ pub fn prepare_runtime(progress: &dyn Fn(&str, &str, f32)) -> Result<PreparedRun
         }
     }
 
-    // 8. Guard DLL + Bootstrap JAR (loaded on Bootstrap ClassLoader via -Xbootclasspath/a,
-    // NEVER on -cp so Fabric's KnotClassLoader never loads a duplicate AstralGuardNative)
-    let (guard_dll, bootstrap_jar) = ensure_guard_files(&runtime_dir)?;
-
     let mut fabric_jvm_args = Vec::new();
     if let Some(args) = fabric_json.arguments {
         for v in args.jvm {
@@ -773,7 +730,5 @@ pub fn prepare_runtime(progress: &dyn Fn(&str, &str, f32)) -> Result<PreparedRun
         main_class: fabric_json.main_class,
         fabric_jvm_args,
         add_mods,
-        guard_dll,
-        bootstrap_jar,
     })
 }

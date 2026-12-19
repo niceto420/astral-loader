@@ -1,6 +1,8 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod api;
+#[allow(dead_code)]
+mod embedded_jvm;
 mod hwid;
 mod launcher;
 #[allow(dead_code)]
@@ -18,6 +20,7 @@ use std::collections::HashMap;
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 use std::sync::mpsc::{self, Receiver};
+use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 use theme::{
@@ -233,6 +236,7 @@ enum WorkerEvent {
     ClientExited(Option<i32>),
     LaunchSuccess(String),
     LaunchError(String),
+    ReadyForEmbeddedLaunch(Box<embedded_jvm::PendingJvmLaunch>),
     DirectoryPicked(Option<String>),
 }
 
@@ -276,6 +280,7 @@ struct AstralLoaderApp {
 
     rx: Receiver<WorkerEvent>,
     tx: mpsc::Sender<WorkerEvent>,
+    pending_jvm_launch: Arc<Mutex<Option<embedded_jvm::PendingJvmLaunch>>>,
 }
 
 impl AstralLoaderApp {
@@ -284,6 +289,7 @@ impl AstralLoaderApp {
         default_backend: String,
         pinned_pubkey: String,
         pre_auth: Option<(HardwareSnapshot, AuthResponse)>,
+        pending_jvm_launch: Arc<Mutex<Option<embedded_jvm::PendingJvmLaunch>>>,
     ) -> Self {
         theme::install_fonts(&cc.egui_ctx);
 
@@ -388,6 +394,7 @@ impl AstralLoaderApp {
             anims: HashMap::new(),
             rx,
             tx,
+            pending_jvm_launch,
         }
     }
 
@@ -499,6 +506,20 @@ impl AstralLoaderApp {
                     self.ready_since = None;
                     self.status_text = err;
                     self.status_is_error = true;
+                }
+                WorkerEvent::ReadyForEmbeddedLaunch(pending) => {
+                    self.busy = false;
+                    self.launching = false;
+                    self.client_running = true;
+                    self.set_launch_progress(1.0);
+                    self.launch_stage_title = "Starting Minecraft".to_string();
+                    self.launch_stage_detail = "Launching game".to_string();
+                    self.status_text = "Starting Minecraft".to_string();
+                    self.status_is_error = false;
+                    if let Ok(mut slot) = self.pending_jvm_launch.lock() {
+                        *slot = Some(*pending);
+                    }
+                    self.closing = true;
                 }
                 WorkerEvent::DirectoryPicked(picked) => {
                     self.browsing_dir = false;
@@ -674,20 +695,22 @@ impl AstralLoaderApp {
 
                     let runtime = mc_runtime::prepare_runtime(&emit_stage)?;
 
-                    emit_stage("Authorizing", "Validating session", 0.74);
+                    emit_stage("Authorizing", "Validating session", 0.80);
                     let lt = api.issue_launch_token(&session.access_token, session.user.uid)?;
                     let effective_pk = api.verifying_key_hex().map(str::to_string);
 
-                    emit_stage("Starting Minecraft", "Launching game", 0.78);
-                    launcher::launch_production_client(
-                        &runtime,
-                        &lt.launch_token,
-                        &url,
-                        effective_pk.as_deref(),
-                        payload,
-                        Some(&game_dir),
-                        Some(&jvm_args),
-                    )
+                    emit_stage("Starting Minecraft", "Launching game", 0.92);
+                    Ok(launcher::LaunchOutcome::Embedded(Box::new(
+                        embedded_jvm::PendingJvmLaunch {
+                            runtime,
+                            launch_token: lt.launch_token,
+                            backend_url: url.clone(),
+                            pinned_pubkey_hex: effective_pk,
+                            payload_bytes: payload,
+                            game_dir: game_dir.clone(),
+                            jvm_args: jvm_args.clone(),
+                        },
+                    )))
                 }
             })();
 
@@ -805,6 +828,9 @@ impl AstralLoaderApp {
 
                         thread::sleep(Duration::from_millis(120));
                     }
+                }
+                Ok(launcher::LaunchOutcome::Embedded(pending)) => {
+                    let _ = tx.send(WorkerEvent::ReadyForEmbeddedLaunch(pending));
                 }
                 Ok(launcher::LaunchOutcome::TokenOnly(msg)) => {
                     let _ = tx.send(WorkerEvent::LaunchSuccess(msg));
@@ -2207,7 +2233,11 @@ fn main() -> eframe::Result<()> {
         ..Default::default()
     };
 
-    eframe::run_native(
+    let pending_jvm_launch: Arc<Mutex<Option<embedded_jvm::PendingJvmLaunch>>> =
+        Arc::new(Mutex::new(None));
+    let pending_for_app = Arc::clone(&pending_jvm_launch);
+
+    let run_res = eframe::run_native(
         "astral",
         options,
         Box::new(move |cc| {
@@ -2216,7 +2246,20 @@ fn main() -> eframe::Result<()> {
                 backend_url,
                 pinned_pubkey,
                 pre_auth,
+                pending_for_app,
             )))
         }),
-    )
+    );
+
+    if let Some(pending) = pending_jvm_launch.lock().ok().and_then(|mut g| g.take()) {
+        if let Err(err) = embedded_jvm::launch_in_process(pending) {
+            let _ = std::fs::write(launcher::loader_data_dir().join("last_error.log"), &err);
+            #[cfg(not(debug_assertions))]
+            show_error_dialog("astral", &err);
+            #[cfg(debug_assertions)]
+            eprintln!("[astral-loader] Embedded JVM launch failed: {err}");
+        }
+    }
+
+    run_res
 }

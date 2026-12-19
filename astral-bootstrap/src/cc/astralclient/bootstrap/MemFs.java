@@ -13,15 +13,16 @@ import java.nio.file.attribute.*;
 import java.nio.file.spi.FileSystemProvider;
 import java.util.*;
 
-public final class MemFileSystemProvider extends FileSystemProvider {
-    public static final String SCHEME = "astralmem";
-    public static final String MOD_ROOT = "/mod";
+final class MemFs extends FileSystemProvider {
+    static final String S = "astralmem";
+    static final String R = "/mod";
+    static final MemFs I = new MemFs();
 
-    private final MemFileSystem fs = new MemFileSystem(this);
+    private final C fs = new C(this);
 
     @Override
     public String getScheme() {
-        return SCHEME;
+        return S;
     }
 
     @Override
@@ -36,17 +37,17 @@ public final class MemFileSystemProvider extends FileSystemProvider {
 
     @Override
     public Path getPath(URI uri) {
-        if (!SCHEME.equalsIgnoreCase(uri.getScheme())) {
-            throw new IllegalArgumentException("Unsupported scheme: " + uri.getScheme());
+        if (!S.equalsIgnoreCase(uri.getScheme())) {
+            throw new IllegalArgumentException(uri.getScheme());
         }
-        String rawPath = uri.getPath();
-        if (rawPath == null || rawPath.isEmpty()) {
-            rawPath = MOD_ROOT;
+        String raw = uri.getPath();
+        if (raw == null || raw.isEmpty()) {
+            raw = R;
         }
-        return new MemPath(fs, normalizePath(rawPath));
+        return new D(fs, norm(raw));
     }
 
-    static String normalizePath(String raw) {
+    static String norm(String raw) {
         String s = raw.replace('\\', '/');
         String[] parts = s.split("/");
         Deque<String> stack = new ArrayDeque<>();
@@ -66,13 +67,13 @@ public final class MemFileSystemProvider extends FileSystemProvider {
         return sb.toString();
     }
 
-    static String toStoreKey(Path path) {
+    static String key(Path path) {
         String abs = path.toAbsolutePath().normalize().toString();
-        if (abs.equals("/") || abs.equals(MOD_ROOT)) {
+        if (abs.equals("/") || abs.equals(R)) {
             return "";
         }
-        if (abs.startsWith(MOD_ROOT + "/")) {
-            return abs.substring(MOD_ROOT.length() + 1);
+        if (abs.startsWith(R + "/")) {
+            return abs.substring(R.length() + 1);
         }
         if (abs.startsWith("/")) {
             return abs.substring(1);
@@ -82,8 +83,7 @@ public final class MemFileSystemProvider extends FileSystemProvider {
 
     @Override
     public InputStream newInputStream(Path path, OpenOption... options) throws IOException {
-        String key = toStoreKey(path);
-        byte[] data = AstralGuardNative.readEntry(key);
+        byte[] data = AstralGuardNative.rd(key(path));
         if (data == null) {
             throw new NoSuchFileException(path.toString());
         }
@@ -98,21 +98,20 @@ public final class MemFileSystemProvider extends FileSystemProvider {
                 || options.contains(StandardOpenOption.CREATE_NEW))) {
             throw new AccessDeniedException(path.toString());
         }
-        String key = toStoreKey(path);
-        byte[] data = AstralGuardNative.readEntry(key);
+        byte[] data = AstralGuardNative.rd(key(path));
         if (data == null) {
             throw new NoSuchFileException(path.toString());
         }
-        return new ReadOnlyByteArrayChannel(data);
+        return new B(data);
     }
 
     @Override
     public DirectoryStream<Path> newDirectoryStream(Path dir, DirectoryStream.Filter<? super Path> filter) throws IOException {
-        String key = toStoreKey(dir);
-        if (!AstralGuardNative.isDirectory(key)) {
+        String k = key(dir);
+        if (!AstralGuardNative.dir(k)) {
             throw new NotDirectoryException(dir.toString());
         }
-        String[] children = AstralGuardNative.listDir(key);
+        String[] children = AstralGuardNative.ls(k);
         List<Path> list = new ArrayList<>();
         if (children != null) {
             for (String child : children) {
@@ -122,34 +121,26 @@ public final class MemFileSystemProvider extends FileSystemProvider {
                 }
             }
         }
-        return new DirectoryStream<>() {
-            @Override
-            public Iterator<Path> iterator() {
-                return list.iterator();
-            }
-
-            @Override
-            public void close() {}
-        };
+        return new E(list);
     }
 
     @Override
-    public void createDirectory(Path dir, FileAttribute<?>... attrs) throws IOException {
+    public void createDirectory(Path dir, FileAttribute<?>... attrs) {
         throw new ReadOnlyFileSystemException();
     }
 
     @Override
-    public void delete(Path path) throws IOException {
+    public void delete(Path path) {
         throw new ReadOnlyFileSystemException();
     }
 
     @Override
-    public void copy(Path source, Path target, CopyOption... options) throws IOException {
+    public void copy(Path source, Path target, CopyOption... options) {
         throw new ReadOnlyFileSystemException();
     }
 
     @Override
-    public void move(Path source, Path target, CopyOption... options) throws IOException {
+    public void move(Path source, Path target, CopyOption... options) {
         throw new ReadOnlyFileSystemException();
     }
 
@@ -170,8 +161,7 @@ public final class MemFileSystemProvider extends FileSystemProvider {
 
     @Override
     public void checkAccess(Path path, AccessMode... modes) throws IOException {
-        String key = toStoreKey(path);
-        if (!AstralGuardNative.exists(key)) {
+        if (!AstralGuardNative.ex(key(path))) {
             throw new NoSuchFileException(path.toString());
         }
         for (AccessMode mode : modes) {
@@ -185,22 +175,7 @@ public final class MemFileSystemProvider extends FileSystemProvider {
     public <V extends FileAttributeView> V getFileAttributeView(Path path, Class<V> type, LinkOption... options) {
         if (type == BasicFileAttributeView.class) {
             @SuppressWarnings("unchecked")
-            V view = (V) new BasicFileAttributeView() {
-                @Override
-                public String name() {
-                    return "basic";
-                }
-
-                @Override
-                public BasicFileAttributes readAttributes() throws IOException {
-                    return MemFileSystemProvider.this.readAttributes(path, BasicFileAttributes.class, options);
-                }
-
-                @Override
-                public void setTimes(FileTime lastModifiedTime, FileTime lastAccessTime, FileTime createTime) {
-                    throw new ReadOnlyFileSystemException();
-                }
-            };
+            V view = (V) new F(this, path, options);
             return view;
         }
         return null;
@@ -209,16 +184,16 @@ public final class MemFileSystemProvider extends FileSystemProvider {
     @Override
     public <A extends BasicFileAttributes> A readAttributes(Path path, Class<A> type, LinkOption... options) throws IOException {
         if (type != BasicFileAttributes.class) {
-            throw new UnsupportedOperationException("Unsupported attribute type: " + type);
+            throw new UnsupportedOperationException();
         }
-        String key = toStoreKey(path);
-        boolean isDir = AstralGuardNative.isDirectory(key);
-        if (!isDir && !AstralGuardNative.exists(key)) {
+        String k = key(path);
+        boolean isDir = AstralGuardNative.dir(k);
+        if (!isDir && !AstralGuardNative.ex(k)) {
             throw new NoSuchFileException(path.toString());
         }
-        long size = isDir ? 0L : Math.max(0L, AstralGuardNative.getSize(key));
+        long size = isDir ? 0L : Math.max(0L, AstralGuardNative.sz(k));
         @SuppressWarnings("unchecked")
-        A attrs = (A) new MemBasicAttributes(isDir, size, key);
+        A attrs = (A) new MemFs.A(isDir, size, k);
         return attrs;
     }
 
@@ -243,13 +218,56 @@ public final class MemFileSystemProvider extends FileSystemProvider {
         throw new ReadOnlyFileSystemException();
     }
 
-    private static final class MemBasicAttributes implements BasicFileAttributes {
+    static final class E implements DirectoryStream<Path> {
+        private final List<Path> list;
+
+        E(List<Path> list) {
+            this.list = list;
+        }
+
+        @Override
+        public Iterator<Path> iterator() {
+            return list.iterator();
+        }
+
+        @Override
+        public void close() {}
+    }
+
+    static final class F implements BasicFileAttributeView {
+        private final MemFs owner;
+        private final Path path;
+        private final LinkOption[] options;
+
+        F(MemFs owner, Path path, LinkOption[] options) {
+            this.owner = owner;
+            this.path = path;
+            this.options = options;
+        }
+
+        @Override
+        public String name() {
+            return "basic";
+        }
+
+        @Override
+        public BasicFileAttributes readAttributes() throws IOException {
+            return owner.readAttributes(path, BasicFileAttributes.class, options);
+        }
+
+        @Override
+        public void setTimes(FileTime a, FileTime b, FileTime c) {
+            throw new ReadOnlyFileSystemException();
+        }
+    }
+
+    static final class A implements BasicFileAttributes {
         private static final FileTime EPOCH = FileTime.fromMillis(0L);
         private final boolean dir;
         private final long size;
         private final String key;
 
-        MemBasicAttributes(boolean dir, long size, String key) {
+        A(boolean dir, long size, String key) {
             this.dir = dir;
             this.size = size;
             this.key = key;
@@ -266,12 +284,12 @@ public final class MemFileSystemProvider extends FileSystemProvider {
         @Override public Object fileKey() { return key; }
     }
 
-    private static final class ReadOnlyByteArrayChannel implements SeekableByteChannel {
+    static final class B implements SeekableByteChannel {
         private final byte[] data;
         private int pos = 0;
         private boolean open = true;
 
-        ReadOnlyByteArrayChannel(byte[] data) {
+        B(byte[] data) {
             this.data = data;
         }
 
@@ -321,10 +339,10 @@ public final class MemFileSystemProvider extends FileSystemProvider {
         }
     }
 
-    static final class MemFileSystem extends FileSystem {
-        private final MemFileSystemProvider provider;
+    static final class C extends FileSystem {
+        private final MemFs provider;
 
-        MemFileSystem(MemFileSystemProvider provider) {
+        C(MemFs provider) {
             this.provider = provider;
         }
 
@@ -333,7 +351,7 @@ public final class MemFileSystemProvider extends FileSystemProvider {
         @Override public boolean isOpen() { return true; }
         @Override public boolean isReadOnly() { return true; }
         @Override public String getSeparator() { return "/"; }
-        @Override public Iterable<Path> getRootDirectories() { return List.of(new MemPath(this, "/")); }
+        @Override public Iterable<Path> getRootDirectories() { return List.of(new D(this, "/")); }
         @Override public Iterable<FileStore> getFileStores() { return List.of(); }
         @Override public Set<String> supportedFileAttributeViews() { return Set.of("basic"); }
 
@@ -346,7 +364,7 @@ public final class MemFileSystemProvider extends FileSystemProvider {
                     sb.append(m);
                 }
             }
-            return new MemPath(this, sb.toString());
+            return new D(this, sb.toString());
         }
 
         @Override
@@ -365,13 +383,13 @@ public final class MemFileSystemProvider extends FileSystemProvider {
         }
     }
 
-    static final class MemPath implements Path {
-        private final MemFileSystem fs;
+    static final class D implements Path {
+        private final C fs;
         private final String path;
         private final boolean absolute;
         private final String[] segments;
 
-        MemPath(MemFileSystem fs, String raw) {
+        D(C fs, String raw) {
             this.fs = fs;
             String s = raw.replace('\\', '/');
             this.absolute = s.startsWith("/");
@@ -399,31 +417,31 @@ public final class MemFileSystemProvider extends FileSystemProvider {
 
         @Override public FileSystem getFileSystem() { return fs; }
         @Override public boolean isAbsolute() { return absolute; }
-        @Override public Path getRoot() { return absolute ? new MemPath(fs, "/") : null; }
+        @Override public Path getRoot() { return absolute ? new D(fs, "/") : null; }
 
         @Override
         public Path getFileName() {
             if (segments.length == 0) return null;
-            return new MemPath(fs, segments[segments.length - 1]);
+            return new D(fs, segments[segments.length - 1]);
         }
 
         @Override
         public Path getParent() {
             if (segments.length == 0) return null;
-            if (segments.length == 1) return absolute ? new MemPath(fs, "/") : null;
+            if (segments.length == 1) return absolute ? new D(fs, "/") : null;
             StringBuilder sb = new StringBuilder(absolute ? "/" : "");
             for (int i = 0; i < segments.length - 1; i++) {
                 if (i > 0) sb.append('/');
                 sb.append(segments[i]);
             }
-            return new MemPath(fs, sb.toString());
+            return new D(fs, sb.toString());
         }
 
         @Override public int getNameCount() { return segments.length; }
 
         @Override
         public Path getName(int index) {
-            return new MemPath(fs, segments[index]);
+            return new D(fs, segments[index]);
         }
 
         @Override
@@ -433,12 +451,12 @@ public final class MemFileSystemProvider extends FileSystemProvider {
                 if (i > beginIndex) sb.append('/');
                 sb.append(segments[i]);
             }
-            return new MemPath(fs, sb.toString());
+            return new D(fs, sb.toString());
         }
 
         @Override
         public boolean startsWith(Path other) {
-            if (!(other instanceof MemPath o)) return false;
+            if (!(other instanceof D o)) return false;
             if (this.absolute != o.absolute || o.segments.length > this.segments.length) return false;
             for (int i = 0; i < o.segments.length; i++) {
                 if (!this.segments[i].equals(o.segments[i])) return false;
@@ -448,7 +466,7 @@ public final class MemFileSystemProvider extends FileSystemProvider {
 
         @Override
         public boolean endsWith(Path other) {
-            if (!(other instanceof MemPath o)) return false;
+            if (!(other instanceof D o)) return false;
             if (o.absolute) return this.equals(o);
             if (o.segments.length > this.segments.length) return false;
             int offset = this.segments.length - o.segments.length;
@@ -461,7 +479,7 @@ public final class MemFileSystemProvider extends FileSystemProvider {
         @Override
         public Path normalize() {
             if (absolute) {
-                return new MemPath(fs, normalizePath(path));
+                return new D(fs, norm(path));
             }
             Deque<String> stack = new ArrayDeque<>();
             for (String seg : segments) {
@@ -476,7 +494,7 @@ public final class MemFileSystemProvider extends FileSystemProvider {
                     stack.addLast(seg);
                 }
             }
-            return new MemPath(fs, String.join("/", stack));
+            return new D(fs, String.join("/", stack));
         }
 
         @Override
@@ -484,18 +502,18 @@ public final class MemFileSystemProvider extends FileSystemProvider {
             if (other.isAbsolute()) return other;
             String otherStr = other.toString();
             if (otherStr.isEmpty()) return this;
-            if ("/".equals(path)) return new MemPath(fs, "/" + otherStr);
-            if (path.isEmpty()) return new MemPath(fs, otherStr);
-            return new MemPath(fs, path + "/" + otherStr);
+            if ("/".equals(path)) return new D(fs, "/" + otherStr);
+            if (path.isEmpty()) return new D(fs, otherStr);
+            return new D(fs, path + "/" + otherStr);
         }
 
         @Override
         public Path relativize(Path other) {
-            if (!(other instanceof MemPath o) || this.absolute != o.absolute) {
-                throw new IllegalArgumentException("Cannot relativize " + other + " against " + this);
+            if (!(other instanceof D o) || this.absolute != o.absolute) {
+                throw new IllegalArgumentException();
             }
-            MemPath a = (MemPath) this.normalize();
-            MemPath b = (MemPath) o.normalize();
+            D a = (D) this.normalize();
+            D b = (D) o.normalize();
             int common = 0;
             while (common < a.segments.length && common < b.segments.length
                     && a.segments[common].equals(b.segments[common])) {
@@ -508,20 +526,20 @@ public final class MemFileSystemProvider extends FileSystemProvider {
             for (int i = common; i < b.segments.length; i++) {
                 rel.add(b.segments[i]);
             }
-            return new MemPath(fs, String.join("/", rel));
+            return new D(fs, String.join("/", rel));
         }
 
         @Override
         public URI toUri() {
-            MemPath abs = (MemPath) toAbsolutePath().normalize();
-            String key = toStoreKey(abs);
-            boolean isDir = AstralGuardNative.isDirectory(key);
+            D abs = (D) toAbsolutePath().normalize();
+            String k = key(abs);
+            boolean isDir = AstralGuardNative.dir(k);
             String uriPath = abs.path;
             if (isDir && !uriPath.endsWith("/")) {
                 uriPath = uriPath + "/";
             }
             try {
-                return new URI(SCHEME, null, uriPath, null);
+                return new URI(S, null, uriPath, null);
             } catch (Exception e) {
                 throw new IllegalStateException(e);
             }
@@ -530,7 +548,7 @@ public final class MemFileSystemProvider extends FileSystemProvider {
         @Override
         public Path toAbsolutePath() {
             if (absolute) return this;
-            return new MemPath(fs, MOD_ROOT + (path.isEmpty() ? "" : "/" + path));
+            return new D(fs, R + (path.isEmpty() ? "" : "/" + path));
         }
 
         @Override
@@ -540,7 +558,7 @@ public final class MemFileSystemProvider extends FileSystemProvider {
 
         @Override
         public File toFile() {
-            throw new UnsupportedOperationException("In-memory path has no disk File");
+            throw new UnsupportedOperationException();
         }
 
         @Override
@@ -556,7 +574,7 @@ public final class MemFileSystemProvider extends FileSystemProvider {
         @Override
         public boolean equals(Object o) {
             if (this == o) return true;
-            if (!(o instanceof MemPath that)) return false;
+            if (!(o instanceof D that)) return false;
             return Objects.equals(this.path, that.path);
         }
 
